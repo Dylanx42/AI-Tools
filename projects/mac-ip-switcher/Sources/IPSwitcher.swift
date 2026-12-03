@@ -1,7 +1,7 @@
 import AppKit
 import Carbon
 
-struct Preset: Codable {
+struct Preset: Codable, Equatable {
     var id: String = UUID().uuidString
     var serviceID: String
     var name: String
@@ -47,51 +47,35 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     return pasteboard.setString(text, forType: .string)
 }
 
-struct ServiceAction {
-    let service: Service
-    let id: String
-}
-
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     var defaults = UserDefaults.standard
     var listServices: () -> [Service] = services
-    private let selectionGate = ReadGate<Service?>()
-    private let catalogGate = ReadGate<[Service]?>()
-    private(set) var catalog: [Service]?
-    private var catalogReadFailed = false
-    private var catalogPending = false
-    private var catalogTime: TimeInterval = -.infinity
-    var confirm = AppDelegate.showConfirmation
-    var runEditor: (NSAlert) -> NSApplication.ModalResponse = { alert in
-        NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal()
-    }
     var monitor = SwitchMonitor()
-    lazy var presentResult: () -> Void = { [unowned self] in
-        updatePanel()
-        panel.show()
+    let bench = Workbench()
+    let quick = QuickEntry()
+    let popover = NSPopover()
+    private let catalogGate = ReadGate<[Service]?>()
+    private(set) var catalog: [Service] = []
+    private var loading = false
+    private var lastLoad = -Double.infinity
+    var selected: Service?
+    private var selectedPreset: Preset?
+    private var newPreset: Preset?
+    private var generation = UUID()
+    private var checking = false
+    private var owned: OwnedRoute?
+    private var routeStatus = "尚未核对"
+    private var lastTerminal: UUID?
+    private var archived: OperationSnapshot?
+    private var unread = false
+    private enum Screen { case editor, operation, history }
+    private var screen: Screen = .editor
+    var present: () -> Void = {}
+    var returned: () -> Void = {}
+    var foregroundPermitsReturn: () -> Bool = {
+        let front = NSWorkspace.shared.frontmostApplication
+        return front?.processIdentifier == ProcessInfo.processInfo.processIdentifier || AppDelegate.isAuthAgent(front)
     }
-    private lazy var panel: ResultPanel = {
-        let panel = ResultPanel()
-        panel.refresh = { [weak self] in self?.monitor.refresh() }
-        panel.restore = { [weak self] in
-            guard let self, let report = self.monitor.report else { return }
-            Task {
-                let current = await self.freshService(report.service)
-                guard self.monitor.report?.id == report.id && !self.monitor.busy else { return }
-                guard let current, current.canConfigure else {
-                    self.panel.restoreHint("网卡或网络位置已变化，请重新选择网卡。")
-                    return
-                }
-                guard let previous = self.previousConfiguration(for: current), previous != current.config else {
-                    self.panel.restoreHint("当前配置已与恢复记录一致，或该网卡暂无恢复记录。")
-                    return
-                }
-                self.confirmRestore(previous, on: current)
-            }
-        }
-        return panel
-    }()
     var status: NSStatusItem!
     var presets: [Preset] = []
     let defaultsKey = "savedIPv4Presets"
@@ -128,7 +112,7 @@ struct ServiceAction {
             guard GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id) == noErr,
                   id.signature == OSType(0x49505357), id.id == 1 else { return OSStatus(eventNotHandledErr) }
             let delegate = Unmanaged<AppDelegate>.fromOpaque(context).takeUnretainedValue()
-            DispatchQueue.main.async { delegate.status.button?.performClick(nil) }
+            DispatchQueue.main.async { delegate.openQuick() }
             return noErr
         }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &hotKeyHandler)
         hotKeyAvailable = installHotKey(shortcutChoice)
@@ -147,344 +131,402 @@ struct ServiceAction {
     }
     @objc func toggleService(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
-        let all = catalog ?? []
+        let all = catalog
         var ids = Set(defaults.stringArray(forKey: visibilityKey) ?? all.filter { preferred($0) }.map { $0.id })
         if ids.contains(id) { ids.remove(id) } else { ids.insert(id) }
         defaults.set(Array(ids), forKey: visibilityKey)
     }
 
 
+
+    static func isAuthAgent(_ app: NSRunningApplication?) -> Bool {
+        guard let id = app?.bundleIdentifier, app?.bundleURL?.path.hasPrefix("/System/") == true else { return false }
+        return ["com.apple.SecurityAgent", "com.apple.LocalAuthentication.UIAgent",
+                "com.apple.CoreServices.SecurityAgent", "com.apple.authorizationhost"].contains(id)
+    }
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let data = defaults.data(forKey: defaultsKey), let saved = try? JSONDecoder().decode([Preset].self, from: data) { presets = saved }
+        configure()
+        mountStatusItem()
+        present = { [weak self] in self?.bench.show() }
+        returned = { [weak self] in self?.bench.show() }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activated(_:)),
+            name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        configureHotKey()
+        refreshCatalog()
+        readRoute()
+        updateBadge()
+    }
+    func mountStatusItem() {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         status.button?.image = NSImage(systemSymbolName: "network", accessibilityDescription: "IP 快捷设置")
         status.button?.image?.isTemplate = true
+        status.button?.target = self; status.button?.action = #selector(openQuick)
         status.button?.toolTip = "IP 快捷设置 \(RunningBuild.version)\n\(RunningBuild.path)"
-        monitor.didUpdate = { [weak self] in self?.updatePanel() }
-        let menu = NSMenu()
-        menu.delegate = self
-        status.menu = menu
-        configureHotKey()
-        refreshCatalog(menu)
+        popover.behavior = .transient
+        popover.contentViewController = quick
     }
-    func savePresets() {
-        if let data = try? JSONEncoder().encode(presets) { defaults.set(data, forKey: defaultsKey) }
-    }
-    func item(_ title: String, _ action: Selector? = nil, _ represented: Any? = nil) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-        item.target = self
-        item.representedObject = represented
-        return item
-    }
-    private func refreshCatalog(_ menu: NSMenu) {
-        let now = ProcessInfo.processInfo.systemUptime
-        guard !catalogPending, now - catalogTime >= 1 else { return }
-        catalogPending = true
-        let load = listServices
-        Task {
-            let result = await catalogGate.read(fallback: nil) { load() }
-            catalogPending = false
-            catalogTime = ProcessInfo.processInfo.systemUptime
-            catalogReadFailed = result == nil
-            if let result { catalog = result }
-            // Preserve the highlighted item while traversing a populated menu.
-            if menu.highlightedItem == nil { renderMenu(menu, services: catalog ?? []) }
+    func configure() {
+        if let data = defaults.data(forKey: defaultsKey) {
+            presets = (try? JSONDecoder().decode([Preset].self, from: data)) ?? []
         }
-    }
-
-    func menuNeedsUpdate(_ menu: NSMenu) {
-        renderMenu(menu, services: catalog ?? [])
-        refreshCatalog(menu)
-    }
-
-    func renderMenu(_ menu: NSMenu, services list: [Service]) {
-        menu.removeAllItems()
-        let heading = item("IP 快捷设置")
-        heading.isEnabled = false
-        menu.addItem(heading)
-        if catalogReadFailed {
-            menu.addItem(item("网卡快照暂未更新 · 重试", #selector(reloadCatalog)))
+        if let data = defaults.data(forKey: "lastOperationV13") {
+            archived = try? JSONDecoder().decode(OperationSnapshot.self, from: data)
+            unread = defaults.bool(forKey: "unreadV13") || archived?.phase.busy == true
+            if unread { screen = .history }
         }
-        if list.isEmpty && !catalogReadFailed { let empty = item(catalog == nil ? "正在读取网卡，请稍后再打开…" : "未找到当前网络位置中的网卡"); empty.isEnabled = false; menu.addItem(empty) }
-        let selected = list.filter { preferred($0) }
-        let visible = selected.filter { $0.usb != nil } + selected.filter { $0.usb == nil }
-        let hidden = list.filter { !preferred($0) }
-        if visible.isEmpty && !list.isEmpty {
-            let empty = item("没有已显示的网卡，请在显示设置中选择")
-            empty.isEnabled = false; menu.addItem(empty)
+        quick.open = { [weak self] in self?.openWorkbench() }
+        quick.choose = { [weak self] preset in self?.pick(preset) }
+        quick.restore = { [weak self] in guard let self else { return }; self.restorePlan(routeOnly: false, for: self.selected) }
+        quick.settings = { [weak self] in self?.settings() }
+        bench.action = { [weak self] in self?.primary() }
+        bench.back = { [weak self] in self?.cancel() }
+        bench.revise = { [weak self] in
+            guard let self, self.monitor.report?.phase == .draft else { return }
+            self.screen = .editor; self.checking = false; self.generation = UUID()
+            self.bench.note.stringValue = ""; self.update()
         }
-        for service in visible { menu.addItem(serviceItem(service)) }
-        if !hidden.isEmpty {
-            let other = item("其他网卡（\(hidden.count)）")
-            let sub = NSMenu()
-            for service in hidden { sub.addItem(serviceItem(service)) }
-            other.submenu = sub; menu.addItem(other)
-        }
-        menu.addItem(.separator())
-        if monitor.report != nil {
-            menu.addItem(item("最近一次切换结果…", #selector(showResult)))
-        }
-        let visibility = item("选择显示的网卡")
-        let visibilityMenu = NSMenu()
-        for service in list {
-            let entry = item("\(service.name)  ·  \(service.device)", #selector(toggleService(_:)), service.id)
-            entry.state = preferred(service) ? .on : .off
-            visibilityMenu.addItem(entry)
-        }
-        visibility.submenu = visibilityMenu; menu.addItem(visibility)
-        let shortcutsItem = item("全局快捷键")
-        let shortcutMenu = NSMenu()
-        for (index, shortcut) in shortcuts.enumerated() {
-            let entry = item(shortcut.0, #selector(chooseShortcut(_:)), index)
-            entry.state = shortcutChoice == index && hotKeyAvailable ? .on : .off
-            shortcutMenu.addItem(entry)
-        }
-        let off = item("关闭快捷键", #selector(chooseShortcut(_:)), -1)
-        off.state = shortcutChoice == -1 ? .on : .off
-        shortcutMenu.addItem(.separator()); shortcutMenu.addItem(off)
-        if !hotKeyAvailable {
-            let unavailable = item("当前快捷键不可用，请选择其他组合")
-            unavailable.isEnabled = false; shortcutMenu.addItem(unavailable)
-        }
-        shortcutsItem.submenu = shortcutMenu; menu.addItem(shortcutsItem)
-        menu.addItem(.separator())
-        menu.addItem(item("关于 IP 快捷设置 · \(RunningBuild.version)…", #selector(showBuild)))
-        menu.addItem(item("退出 IP 快捷设置", #selector(quit)))
-    }
-    @objc func reloadCatalog() {
-        catalogTime = -.infinity
-        if let menu = status?.menu { refreshCatalog(menu) }
-    }
-
-    func serviceItem(_ service: Service) -> NSMenuItem {
-        let address = service.current.address
-        let configured = service.config.address
-        let state: String
-        if !service.enabled { state = "已停用" }
-        else if !service.devicePresent { state = "设备未枚举" }
-        else if service.linkActive == false { state = "链路断开" }
-        else if !address.isEmpty { state = address }
-        else if !configured.isEmpty { state = "已配置 \(configured)" }
-        else { state = "暂无 IPv4" }
-        let root = item("\(service.displayName) · \(state)")
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-        func addDetail(_ text: String) {
-            let detail = item(text)
-            detail.isEnabled = false
-            submenu.addItem(detail)
-        }
-        func addAction(_ title: String, _ action: Selector, id: String, in menu: NSMenu? = nil) {
-            let entry = item(title, action, ServiceAction(service: service, id: id))
-            entry.isEnabled = service.canConfigure && !monitor.busy
-            (menu ?? submenu).addItem(entry)
-        }
-        let last = defaults.dictionary(forKey: "lastUsedIPv4Presets")?[service.recoveryKey] as? String
-        let saved = presets.filter { $0.serviceID == service.id }
-        let ordered = saved.filter { $0.id == last } + saved.filter { $0.id != last }
-        if !saved.isEmpty {
-            addDetail("常用预设")
-            let more = NSMenu()
-            more.autoenablesItems = false
-            for (index, preset) in ordered.enumerated() {
-                let prefix = preset.id == last ? "上次使用" : "使用"
-                addAction("\(prefix)：\(preset.name)（\(preset.address)）…", #selector(applyPreset(_:)), id: preset.id, in: index < 3 ? submenu : more)
-            }
-            if !more.items.isEmpty {
-                let entry = item("更多预设（\(more.items.count)）")
-                entry.submenu = more
-                submenu.addItem(entry)
-            }
-            submenu.addItem(.separator())
-        }
-        if !service.devicePresent { addDetail("设备未枚举，请检查转接器连接。") }
-        if let product = service.usb {
-            addDetail("USB 设备：\(product)")
-            if let mac = service.hardwareAddress { addDetail("硬件地址：\(mac)") }
-        }
-        addDetail("运行地址：\(service.linkActive == false ? "链路断开" : (address.isEmpty ? "暂无" : address))")
-        addDetail("配置方式：\(service.config.modeLabel)")
-        if service.config.isManual {
-            addDetail("已配置：\(service.config.address) · \(service.config.mask)")
-            addDetail("网关：\(service.config.router.isEmpty ? "无" : service.config.router)")
-        }
-        submenu.addItem(.separator())
-        submenu.addItem(item("复制当前参数", #selector(copyCurrentParameters(_:)), service))
-        addAction("设置静态 IPv4…", #selector(editManual(_:)), id: service.id)
-        addAction("切换到 DHCP…", #selector(setDHCP(_:)), id: service.id)
-        if let previous = previousConfiguration(for: service), previous != service.config {
-            addAction("恢复上一次 IPv4 配置…", #selector(restorePrevious(_:)), id: service.id)
-        }
-        if !saved.isEmpty {
-            let remove = item("删除已保存配置")
-            let removeMenu = NSMenu()
-            for preset in saved { removeMenu.addItem(item(preset.name, #selector(deletePreset(_:)), preset.id)) }
-            remove.submenu = removeMenu
-            submenu.addItem(remove)
-        }
-        root.submenu = submenu
-        return root
-    }
-
-    @MainActor @objc func copyCurrentParameters(_ sender: NSMenuItem) {
-        guard let selected = sender.representedObject as? Service else { return }
-        Task {
-            guard let service = await freshService(selected) else {
-                message("找不到网卡", "请重新打开菜单并选择网卡。")
-                return
-            }
-            if !copyIPv4Parameters(service, to: .general) {
-                message("复制失败", "无法写入剪贴板，请重试。")
-            }
-        }
-    }
-
-    private func freshService(_ selected: Service) async -> Service? {
-        await selectionGate.read(fallback: nil) {
-            services(only: selected.id).first { $0.recoveryKey == selected.recoveryKey && $0.device == selected.device }
-        }
-    }
-
-    func previousConfiguration(for service: Service) -> IPv4Configuration? {
-        guard let values = defaults.dictionary(forKey: recoveryKey)?[service.recoveryKey] as? [String: Any]
-        else { return nil }
-        return IPv4Configuration(values: values)
-    }
-
-    func rememberConfiguration(of service: Service) {
-        var records = defaults.dictionary(forKey: recoveryKey) ?? [:]
-        records[service.recoveryKey] = service.config.values
-        defaults.set(records, forKey: recoveryKey)
-    }
-
-    func message(_ title: String, _ info: String) {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert(); alert.messageText = title; alert.informativeText = info; alert.runModal()
-    }
-    static func showConfirmation(_ title: String, _ info: String) -> Bool {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert(); alert.messageText = title; alert.informativeText = info
-        alert.addButton(withTitle: "继续"); alert.addButton(withTitle: "取消")
-        return alert.runModal() == .alertFirstButtonReturn
-    }
-    @objc func showBuild() {
-        message("IP 快捷设置 \(RunningBuild.version)", "正在运行的位置\n\(RunningBuild.path)")
-    }
-
-    private func updatePanel() {
-        guard let report = monitor.report else { return }
-        let previous = previousConfiguration(for: report.service)
-        panel.update(report, canRestore: previous != nil)
-    }
-
-    @objc func showResult() {
-        presentResult()
-        monitor.refresh()
-    }
-
-    private func apply(_ configuration: IPv4Configuration, to service: Service,
-                       preset: Preset? = nil, saveNew: Bool = false) {
-        guard monitor.start(configuration, on: service, completed: { [weak self] receipt in
+        bench.new = { [weak self] in self?.edit() }
+        bench.recent = { [weak self] in self?.showHistory() }
+        bench.restore = { [weak self] in
             guard let self else { return }
-            switch receipt {
-            case .verified, .uncertain: self.rememberConfiguration(of: service)
-            default: break
-            }
-            self.catalogTime = -.infinity
-            if let menu = self.status?.menu { self.refreshCatalog(menu) }
-            if receipt.accepted, let preset {
-                if saveNew { self.presets.append(preset); self.savePresets() }
-                var last = self.defaults.dictionary(forKey: "lastUsedIPv4Presets") as? [String: String] ?? [:]
-                last[service.recoveryKey] = preset.id
-                self.defaults.set(last, forKey: "lastUsedIPv4Presets")
-            }
-        }) else { showResult(); return }
-        showResult()
-    }
-
-    private func comparison(_ service: Service, _ target: IPv4Configuration) -> String {
-        "\(service.displayName)\n当前　\(service.config.summary)\n目标　\(target.summary)\n\n当前连接可能暂时中断。"
-    }
-
-    @objc func setDHCP(_ sender: NSMenuItem) {
-        guard let service = (sender.representedObject as? ServiceAction)?.service, service.canConfigure else { return }
-        let target = service.config.settingDHCP()
-        guard confirm("切换到 DHCP？", comparison(service, target)) else { return }
-        apply(target, to: service)
-    }
-
-    @objc func restorePrevious(_ sender: NSMenuItem) {
-        guard let service = (sender.representedObject as? ServiceAction)?.service, service.canConfigure,
-              let previous = previousConfiguration(for: service), previous != service.config else { return }
-        confirmRestore(previous, on: service)
-    }
-
-    private func confirmRestore(_ previous: IPv4Configuration, on service: Service) {
-        guard confirm("恢复上一次 IPv4 配置？", comparison(service, previous)) else { return }
-        apply(previous, to: service)
-    }
-
-    @objc func editManual(_ sender: NSMenuItem) {
-        guard let service = (sender.representedObject as? ServiceAction)?.service, service.canConfigure else { return }
-        let alert = NSAlert(); alert.messageText = "设置静态 IPv4"; alert.informativeText = "\(service.displayName)\n当前　\(service.config.summary)\n修改后网络可能暂时中断。"
-        alert.addButton(withTitle: "应用"); alert.addButton(withTitle: "取消")
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 344, height: 151))
-        func field(_ title: String, _ y: CGFloat, _ value: String, placeholder: String? = nil) -> NSTextField {
-            let label = NSTextField(labelWithString: title)
-            label.frame = NSRect(x: 0, y: y + 3, width: 108, height: 20)
-            view.addSubview(label)
-            let text = NSTextField(string: value)
-            text.placeholderString = placeholder
-            text.setAccessibilityLabel(title)
-            text.frame = NSRect(x: 110, y: y, width: 230, height: 24)
-            view.addSubview(text)
-            return text
+            self.restorePlan(routeOnly: false, for: self.displayedService)
         }
-        let initial = service.config.isManual ? service.config : service.current
-        let ip = field("IP 地址", 121, initial.address)
-        let mask = field("子网掩码", 90, initial.mask)
-        let router = field("网关（可选）", 59, service.config.isManual ? service.config.router : "",
-                           placeholder: "留空则不设置网关")
-        let name = field("保存名称", 28, "", placeholder: "可选，用于下次快速切换")
-        ip.nextKeyView = mask
-        mask.nextKeyView = router
-        router.nextKeyView = name
-        alert.accessoryView = view
-        alert.window.initialFirstResponder = ip
-        while runEditor(alert) == .alertFirstButtonReturn {
-            guard let settings = ManualIPv4(address: ip.stringValue, mask: mask.stringValue, gateway: router.stringValue)
+        bench.undo = { [weak self] in guard let self else { return }; self.restorePlan(routeOnly: true, for: self.displayedService) }
+        bench.probe = { [weak self] in self?.prepareProbe() }
+        bench.onPreset = { [weak self] id in
+            if let self, let preset = self.presets.first(where: { $0.id == id }) { self.pick(preset) }
+        }
+        bench.onDevice = { [weak self] key in
+            guard let self, let s = self.catalog.first(where: { $0.recoveryKey == key }), !self.monitor.busy else { return }
+            self.defaults.set(key, forKey: "selectedWireV13"); self.selected = s; self.edit()
+        }
+        bench.copy = { [weak self] in
+            guard let self else { return }
+            if self.screen != .editor, let text = (self.screen == .history ? self.archived : self.monitor.report?.snapshot)?.text {
+                let board = NSPasteboard.general
+                board.prepareForNewContents(with: .currentHostOnly); board.setString(text, forType: .string)
+            } else if let service = self.selected { _ = copyIPv4Parameters(service, to: .general) }
+        }
+        bench.delete = { [weak self] in self?.removePreset() }
+        bench.refresh = { [weak self] in
+            guard let self else { return }
+            self.refreshCatalog(force: true); self.readRoute()
+            if self.screen == .operation { self.monitor.refresh() }
+        }
+        bench.onRead = { [weak self] in self?.markRead() }
+        monitor.didUpdate = { [weak self] in self?.changed() }
+        monitor.authorizationReturned = { [weak self] id in
+            guard let self else { return }
+            if self.bench.focus.consume(id, visible: self.bench.window.isVisible && !self.bench.window.isMiniaturized,
+                                        foregroundAllowed: self.foregroundPermitsReturn()) { self.returned() }
+        }
+    }
+
+    @objc private func activated(_ note: Notification) {
+        let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier && !Self.isAuthAgent(app) {
+            bench.focus.relinquish()
+        }
+    }
+    func refreshCatalog(force: Bool = false) {
+        guard !loading, force || ProcessInfo.processInfo.systemUptime - lastLoad > 1 else { return }
+        loading = true
+        let list = listServices
+        Task {
+            let values = await catalogGate.read(fallback: nil) { list() }
+            loading = false; lastLoad = ProcessInfo.processInfo.systemUptime
+            if let values { setCatalog(values) }
+            else { update() }
+        }
+    }
+    func setCatalog(_ list: [Service]) {
+        catalog = list.filter(\.wired)
+        if !monitor.busy, let pending = defaults.dictionary(forKey: "pendingRecoveryV13"),
+           let key = pending["key"] as? String, let device = pending["device"] as? String,
+           let service = catalog.first(where: { $0.recoveryKey == key && $0.device == device }),
+           let target = pending["target"] as? [String:Any], let original = pending["original"] as? [String:Any],
+           service.config == IPv4Configuration(values: target) {
+            var records = defaults.dictionary(forKey: recoveryKey) ?? [:]
+            records[key] = original; defaults.set(records, forKey: recoveryKey)
+            defaults.removeObject(forKey: "pendingRecoveryV13")
+        }
+        let key = defaults.string(forKey: "selectedWireV13")
+        let previous = selected?.recoveryKey
+        selected = catalog.first { $0.recoveryKey == key && $0.devicePresent }
+                   ?? catalog.first { $0.usb != nil && $0.devicePresent }
+                   ?? catalog.first { preferred($0) && $0.devicePresent }
+                   ?? catalog.first { $0.devicePresent } ?? catalog.first { $0.recoveryKey == key } ?? catalog.first
+        if screen == .editor && previous != selected?.recoveryKey {
+            generation = UUID(); checking = false; selectedPreset = nil
+            if let s = selected { bench.fill(s.config) }
+        }
+        update()
+    }
+    func readRoute() {
+        if readingRoute { readRouteAgain = true; return }
+        readingRoute = true
+        let ledger = monitor.ledger
+        Task {
+            let (record, text) = await Task.detached(priority: .utility) {
+                do {
+                    guard let r = try ledger.record() else { return (nil as OwnedRoute?, "无受管路由") }
+                    do { return (r, "\(r.intent.summary) · \(try ledger.state(r))") }
+                    catch { return (r, "内核状态未知，请稍后重新核对。") }
+                } catch { return (nil, "路由记录不可读，已阻止添加。") }
+            }.value
+            readingRoute = false
+            if readRouteAgain { readRouteAgain = false; readRoute(); return }
+            owned = record; routeStatus = text; update()
+        }
+    }
+    private var readingRoute = false, readRouteAgain = false
+    private func ordered(for service: Service) -> [Preset] {
+        let saved = presets.filter { $0.serviceID == service.id }
+        var ids = (defaults.dictionary(forKey: "recentPresetsV13")?[service.recoveryKey] as? [String]) ?? []
+        if let last = defaults.dictionary(forKey: "lastUsedIPv4Presets")?[service.recoveryKey] as? String { ids.append(last) }
+        var seen = Set<String>()
+        return (ids.compactMap { id in saved.first { $0.id == id } } + saved).filter { seen.insert($0.id).inserted }
+    }
+    private func checkpoint(_ service: Service) -> IPv4Configuration? {
+        guard let v = defaults.dictionary(forKey: recoveryKey)?[service.recoveryKey] as? [String:Any] else { return nil }
+        return IPv4Configuration(values: v)
+    }
+    private func canRestore(_ service: Service?) -> Bool {
+        guard let service else { return false }
+        if owned?.serviceKey == service.recoveryKey { return true }
+        return checkpoint(service).map { $0 != service.config } ?? false
+    }
+    @objc func openQuick() {
+        if popover.isShown { popover.performClose(nil); return }
+        refreshCatalog(); readRoute(); update()
+        if let button = status?.button { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
+    }
+    func openWorkbench() {
+        popover.performClose(nil)
+        if monitor.busy || monitor.report?.phase == .draft { screen = .operation }
+        else if unread { screen = monitor.report == nil ? .history : .operation }
+        update(); present(); markRead(); refreshCatalog(); readRoute()
+    }
+    private func showHistory() {
+        guard !monitor.busy else { return }
+        screen = .history; generation = UUID(); checking = false
+        update(); markRead()
+    }
+    private func markRead() {
+        guard screen != .editor, unread else { return }
+        unread = false; defaults.set(false, forKey: "unreadV13"); updateBadge()
+    }
+    private func updateBadge() { status?.button?.title = unread ? " •" : "" }
+    func edit() {
+        guard !monitor.busy else { return }
+        generation = UUID(); checking = false; screen = .editor; selectedPreset = nil; newPreset = nil
+        if let service = selected { bench.fill(service.config) }
+        bench.note.stringValue = ""; update()
+    }
+    private func cancel() {
+        generation = UUID(); checking = false
+        if monitor.report?.phase == .draft { monitor.cancelDraft() }
+        else { edit() }
+    }
+    func pick(_ preset: Preset) {
+        guard !monitor.busy, let service = selected, preset.serviceID == service.id else { return }
+        popover.performClose(nil); edit(); present()
+        guard let manual = ManualIPv4(address: preset.address, mask: preset.mask, gateway: preset.router) else {
+            bench.note.stringValue = "该预设的地址或掩码无效，可新建方案。"; return
+        }
+        bench.fill(service.config.settingManual(manual)); selectedPreset = preset
+        previewPlan()
+    }
+    private func freeze(_ plan: ChangePlan) {
+        guard !monitor.busy else { return }
+        generation = UUID(); checking = false; screen = .operation
+        _ = monitor.prepare(plan)
+    }
+    private func previewPlan() {
+        guard !monitor.busy, !checking, let service = selected, service.wired, service.devicePresent, service.canConfigure else { return }
+        do {
+            let target: IPv4Configuration
+            newPreset = nil
+            if bench.mode.selectedSegment == 1 { target = service.config.settingDHCP() }
             else {
-                message("地址格式不正确", "请填写有效的 IPv4 地址和连续的子网掩码。网关可以留空，填写时须为 IPv4 地址。")
-                continue
+                guard let params = ManualIPv4(address: bench.address.stringValue, mask: bench.mask.stringValue, gateway: bench.gateway.stringValue)
+                else { throw FieldError("请核对 IPv4 地址、连续掩码和可选网关。") }
+                target = service.config.settingManual(params)
+                let name = bench.saveName.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { newPreset = Preset(serviceID: service.id, name: name, address: params.address, mask: params.mask, router: params.gateway ?? "") }
             }
-            let title = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-            let preset = title.isEmpty ? nil : Preset(serviceID: service.id, name: title, address: settings.address,
-                                                        mask: settings.mask, router: settings.gateway ?? "")
-            apply(service.config.settingManual(settings), to: service, preset: preset, saveNew: true)
+            if let p = selectedPreset, p.address != target.address || p.mask != target.mask || p.router != target.router {
+                selectedPreset = nil
+            }
+            let dest = bench.destination.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hop = bench.nextHop.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+            var plan = ChangePlan(service: service, target: target)
+            if dest.isEmpty && hop.isEmpty { freeze(plan); return }
+            let intent = try RouteIntent(dest, hop, service)
+            plan.route = .add(intent)
+            let token = UUID(); generation = token; checking = true
+            update()
+            let ledger = monitor.ledger
+            Task {
+                let err = await Task.detached(priority: .utility) {
+                    do {
+                        guard try ledger.record() == nil else { throw FieldError("请先核对现有受管路由记录。") }
+                        try RoutePolicy.validate(intent, service: service, target: target, entries: ledger.read(), live: false)
+                        return nil as String?
+                    } catch { return error.localizedDescription }
+                }.value
+                guard generation == token else { return }
+                checking = false
+                if let err { update(); bench.note.stringValue = err }
+                else { freeze(plan) }
+            }
+        } catch { bench.note.stringValue = error.localizedDescription }
+    }
+    private var displayedService: Service? {
+        if screen == .editor { return selected }
+        let key = screen == .history ? archived?.serviceKey : monitor.report?.service.recoveryKey
+        return catalog.first { $0.recoveryKey == key }
+    }
+    func restorePlan(routeOnly: Bool, for subject: Service?) {
+        guard !monitor.busy, let service = subject else { return }
+        popover.performClose(nil); present()
+        let previous = routeOnly ? service.config : (checkpoint(service) ?? service.config)
+        var plan = ChangePlan(service: service, target: previous, restoring: true)
+        if let owned, owned.serviceKey == service.recoveryKey { plan.route = .remove(owned) }
+        guard previous != service.config || plan.route.needsPrivilege else { edit(); bench.note.stringValue = "当前已与恢复记录一致。"; return }
+        selectedPreset = nil; newPreset = nil; bench.fill(previous); freeze(plan)
+    }
+    private func prepareProbe() {
+        guard !monitor.busy else { return }
+        let empty = IPv4Configuration(values: [:])
+        let service = selected ?? Service(locationID: "", id: "", name: "仅验证系统授权", device: "本机", enabled: false,
+                                          ipv4Enabled: false, config: empty, current: empty)
+        selectedPreset = nil; newPreset = nil
+        freeze(ChangePlan(service: service, target: service.config, probe: true))
+    }
+    private func primary() {
+        guard !monitor.busy else { return }
+        if screen == .editor { previewPlan(); return }
+        guard screen == .operation, let report = monitor.report, report.phase == .draft else {
+            if canOfferResultRestore { restorePlan(routeOnly: false, for: displayedService) } else { edit() }
             return
         }
-    }
-
-    @objc func applyPreset(_ sender: NSMenuItem) {
-        guard let selection = sender.representedObject as? ServiceAction, selection.service.canConfigure,
-              let preset = presets.first(where: { $0.id == selection.id && $0.serviceID == selection.service.id })
-        else { return }
-        let service = selection.service
-        guard let settings = ManualIPv4(address: preset.address, mask: preset.mask, gateway: preset.router) else {
-            message("保存的配置无效", "请删除并重新创建该配置。")
-            return
+        let service = report.service, preset = newPreset ?? selectedPreset, saveNew = newPreset != nil
+        bench.focus.arm(report.id, key: bench.window.isKeyWindow)
+        _ = monitor.submit { [weak self] receipt in
+            guard let self else { return }
+            if receipt?.needsCheckpoint == true {
+                var saved = self.defaults.dictionary(forKey: self.recoveryKey) ?? [:]
+                saved[service.recoveryKey] = service.config.values
+                self.defaults.set(saved, forKey: self.recoveryKey)
+            }
+            if receipt?.accepted == true, let preset, !report.plan.restoring, !report.plan.probe {
+                if saveNew { self.presets.append(preset); self.savePresets() }
+                var recent = self.defaults.dictionary(forKey: "recentPresetsV13") as? [String:[String]] ?? [:]
+                recent[service.recoveryKey] = Array(([preset.id] + (recent[service.recoveryKey] ?? []).filter { $0 != preset.id }).prefix(2))
+                self.defaults.set(recent, forKey: "recentPresetsV13")
+            }
+            self.refreshCatalog(force: true); self.readRoute()
         }
-        let target = service.config.settingManual(settings)
-        guard confirm("应用“\(preset.name)”？", comparison(service, target)) else { return }
-        apply(target, to: service, preset: preset)
     }
-
-    @objc func deletePreset(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let p = presets.first(where: { $0.id == id }), confirm("删除“\(p.name)”？", "只删除本地保存的快捷配置，不修改当前网络设置。") else { return }
-        presets.removeAll { $0.id == id }; savePresets()
+    private func changed() {
+        if let r = monitor.report, r.phase != .draft {
+            if r.phase == .writing && !r.plan.probe && r.target != r.service.config {
+                defaults.set(["key": r.service.recoveryKey, "original": r.service.config.values,
+                              "target": r.target.values, "device": r.service.device], forKey: "pendingRecoveryV13")
+                defaults.synchronize()
+            }
+            archived = r.snapshot
+            if let data = try? JSONEncoder().encode(r.snapshot) { defaults.set(data, forKey: "lastOperationV13") }
+            if !r.phase.busy && lastTerminal != r.id {
+                defaults.removeObject(forKey: "pendingRecoveryV13")
+                lastTerminal = r.id
+                unread = !(bench.window.isKeyWindow && bench.window.isVisible && screen == .operation)
+                defaults.set(unread, forKey: "unreadV13"); updateBadge()
+            }
+        }
+        update()
+    }
+    private var canOfferResultRestore: Bool {
+        let saved = screen == .history ? archived : monitor.report?.snapshot
+        guard let saved, !saved.probe, [.verified, .partial, .uncertain].contains(saved.phase),
+              !(saved.restoring && saved.phase == .verified) else { return false }
+        return canRestore(displayedService)
+    }
+    private func update() {
+        let busy = monitor.busy
+        let saved = selected.map(ordered) ?? []
+        quick.update(selected, presets: busy ? [] : saved, unread: unread, canRestore: !busy && canRestore(selected))
+        bench.setCatalog(catalog, selected: selected, saved: saved)
+        let active = selected
+        let runtimeIP = active.flatMap { $0.devicePresent && $0.linkActive != false ? $0.current.address : nil } ?? ""
+        bench.current.stringValue = "\(active?.displayName ?? "请连接或选择有线网卡")\n配置　\(active?.config.summary ?? "—")　　运行 IPv4　\(runtimeIP.isEmpty ? "暂无" : runtimeIP)"
+        bench.restoreButton.isEnabled = !busy && canRestore(displayedService)
+        bench.routeUndo.isEnabled = !busy && owned != nil && owned?.serviceKey == displayedService?.recoveryKey
+        bench.detailText.stringValue = "\(RunningBuild.version) · \(RunningBuild.path)\n路由记录　\(routeStatus)"
+        if let active {
+            let hardware = [active.usb, active.hardwareAddress].compactMap { $0 }.joined(separator: " · ")
+            if !hardware.isEmpty { bench.detailText.stringValue += "\n设备　" + hardware }
+            if !active.devicePresent { bench.current.stringValue += "\n设备未枚举，请接入 USB 网卡。" }
+        }
+        let report = monitor.report
+        if screen == .editor {
+            bench.preview.stringValue = "出接口　\(active?.device ?? "—")"
+            bench.timeline.stringValue = checking ? "正在检查前缀冲突与下一跳…" : "等待预览"
+            bench.state(editing: !checking, busy: checking, primary: "预览方案", back: checking)
+            bench.primary.isEnabled = !checking && active?.canConfigure == true && active?.devicePresent == true
+        } else if let data = screen == .history ? archived : report?.snapshot {
+            let interrupted = screen == .history && data.phase.busy && !busy
+            let phase = interrupted ? "操作中断 · 请核对系统与内核记录" : data.phase.rawValue
+            bench.current.stringValue = "\(data.device)\n原配置　\(data.original)"
+            if screen == .operation, let subject = displayedService {
+                let ip = subject.devicePresent && subject.linkActive != false ? subject.current.address : ""
+                bench.current.stringValue += "\n运行 IPv4　" + (ip.isEmpty ? "暂无" : ip)
+            }
+            bench.targetText.stringValue = data.probe ? "仅请求系统授权" : data.target
+            bench.preview.stringValue = data.route
+            let trail = data.events.dropLast().map { $0.phase.rawValue }.joined(separator: " → ")
+            let heading = trail.isEmpty ? phase : "\(trail) → \(phase)"
+            bench.timeline.stringValue = "\(heading)\n\n系统配置　\(data.configuration)\n接口状态　\(data.runtime)\nIPv4 默认出口　\(data.exit)"
+            bench.note.stringValue = data.routeResult
+            let times = data.events.map { "\($0.time.formatted(date: .omitted, time: .standard))  \($0.phase.rawValue)" }
+            bench.detailText.stringValue += "\n" + times.joined(separator: "　")
+            bench.detailText.stringValue += "\n操作 \(data.id.uuidString) · \(data.date.formatted())\n原配置　\(data.original)"
+            let draft = screen == .operation && data.phase == .draft
+            bench.state(editing: false, busy: busy, primary: draft ? (report?.plan.probe == true ? "验证授权" : "确认并授权") : (busy ? phase : (canOfferResultRestore ? "预览恢复" : "新建方案")), back: draft)
+        } else {
+            bench.targetText.stringValue = "—"; bench.timeline.stringValue = "暂无历史结果"; bench.preview.stringValue = ""; bench.note.stringValue = ""
+            bench.state(editing: false, busy: false, primary: "新建方案", back: false)
+        }
+        bench.adjust.isHidden = !(screen == .operation && report?.phase == .draft && report?.plan.probe == false && report?.plan.restoring == false)
+        bench.copyButton.title = screen == .editor ? "复制当前参数" : "复制诊断摘要"
+        bench.refreshButton.isEnabled = !busy
+        bench.history.isEnabled = !busy && archived != nil
+        bench.deleteButton.isEnabled = !busy && selectedPreset != nil
+    }
+    private func savePresets() { if let data = try? JSONEncoder().encode(presets) { defaults.set(data, forKey: defaultsKey) } }
+    private func removePreset() {
+        guard let p = selectedPreset, !monitor.busy else { return }
+        let a = NSAlert(); a.messageText = "删除“\(p.name)”？"; a.addButton(withTitle: "删除"); a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        presets.removeAll { $0.id == p.id }; savePresets(); edit()
+    }
+    func message(_ title: String, _ info: String) { bench.note.stringValue = "\(title)　\(info)"; present() }
+    private func settings() {
+        let menu = NSMenu()
+        for (index, entry) in shortcuts.enumerated() {
+            let item = menu.addItem(withTitle: entry.0, action: #selector(chooseShortcut(_:)), keyEquivalent: "")
+            item.target = self; item.representedObject = index; item.state = shortcutChoice == index && hotKeyAvailable ? .on : .off
+        }
+        let off = menu.addItem(withTitle: "关闭快捷键", action: #selector(chooseShortcut(_:)), keyEquivalent: "")
+        off.target = self; off.representedObject = -1
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "退出 IP 快捷设置", action: #selector(quit), keyEquivalent: "").target = self
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
     @objc func quit() { NSApp.terminate(nil) }
 }
+
 
 func selfCheck() {
     precondition(validIP("192.168.1.20") && !validIP("999.1.2.3") && !validIP("192.168.1.20\0"))
@@ -500,6 +542,8 @@ func selfCheck() {
     precondition(changed.settingDHCP().settingManual(noGateway) == changed)
     precondition(ManualIPv4(address: "192.0.2.20", mask: "255.255.255.0", gateway: "invalid") == nil)
     print("版本 \(RunningBuild.version) · \(RunningBuild.path)")
+    do { print("已只读解析内核 IPv4 路由表，共 \(try KernelRoutes.snapshot().count) 条。") }
+    catch { fputs("路由表读取失败：\(error.localizedDescription)\n", stderr); exit(1) }
     print("IPv4 默认出口：\(DefaultExit.read().label)")
     for service in services() where service.isWiFi || service.usb != nil {
         print("\(service.displayName) · \(InterfaceRuntime.read(service, expiredWindow: false).text)")

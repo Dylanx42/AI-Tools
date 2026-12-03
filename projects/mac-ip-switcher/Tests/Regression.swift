@@ -74,110 +74,12 @@ private func runtime() {
     check(test(), "timed out")
 }
 
-private final class Fixture {
-    var service = Service(locationID: "lab", id: "wired", name: "现场 A", device: "en3",
-                          enabled: true, ipv4Enabled: true, config: dhcp, current: empty,
-                          usb: "Gigabit adapter", hardwareAddress: "02:00:00:00:00:01", linkActive: true)
-    var writes = 0
-    var fail = false
-    func write(_ desired: IPv4Configuration, _ selected: Service) throws -> Bool {
-        check(selected.recoveryKey == service.recoveryKey, "wrong target")
-        writes += 1
-        if fail { throw IPv4WriteError.system("测试写入", 123) }
-        if desired == service.config { return false }
-        service = Service(locationID: service.locationID, id: service.id, name: service.name, device: service.device,
-                          enabled: true, ipv4Enabled: true, config: desired, current: empty,
-                          usb: service.usb, hardwareAddress: service.hardwareAddress, linkActive: false)
-        return true
+extension SwitchMonitor {
+    @discardableResult func start(_ target: IPv4Configuration, on service: Service, completed: @escaping (WriteReceipt?) -> Void) -> Bool {
+        guard prepare(ChangePlan(service: service, target: target)) else { return false }
+        return submit(completed: completed)
     }
 }
-
-@MainActor private func menus() async throws {
-    let fixture = Fixture()
-    let app = AppDelegate()
-    let domain = "local.ip-switcher.regression." + UUID().uuidString
-    let defaults = UserDefaults(suiteName: domain)!
-    defer { defaults.removePersistentDomain(forName: domain) }
-    app.defaults = defaults
-    app.listServices = { [fixture] in [fixture.service] }
-    app.monitor = SwitchMonitor(duration: 0, write: fixture.write, route: { wifi }, runtime: { _, _ in .disconnected })
-    app.presentResult = {}
-    // Decode the same persisted representation that shipped in 1.0/1.1.1.
-    let data = Data(#"[{"id":"p1","serviceID":"wired","name":"备选","address":"192.0.2.10","mask":"255.255.255.0","router":"192.0.2.1"},{"id":"p2","serviceID":"wired","name":"直连","address":"192.0.2.254","mask":"255.255.255.0","router":""}]"#.utf8)
-    defaults.set(data, forKey: app.defaultsKey)
-    app.presets = try JSONDecoder().decode([Preset].self, from: defaults.data(forKey: app.defaultsKey)!)
-    let noRouter = Data(#"{"id":"a","serviceID":"wired","name":"现场","address":"192.0.2.1","mask":"255.255.255.0"}"#.utf8)
-    let older = try JSONDecoder().decode(Preset.self, from: noRouter)
-    check(older.router.isEmpty, "optional missing gateway")
-    let root = NSMenu()
-    func wiredMenu() -> NSMenu {
-        app.renderMenu(root, services: [fixture.service])
-        let card = root.items.first { $0.title.contains("USB 有线") && $0.title.contains("en3") }!
-        return card.submenu!
-    }
-    func select(_ action: Selector, id: String) {
-        let menu = wiredMenu()
-        let item = menu.items.first { $0.action == action && ($0.representedObject as? ServiceAction)?.id == id }!
-        check(item.isEnabled && item.target === app, "menu target unavailable")
-        menu.performActionForItem(at: menu.index(of: item))
-    }
-    var preview = ""
-    app.confirm = { _, detail in preview = detail; return false }
-    select(#selector(AppDelegate.applyPreset(_:)), id: "p2")
-    check(preview.contains("DHCP") && preview.contains(manual.address) && preview.contains("网关 无"), "comparison")
-    check(fixture.writes == 0 && app.monitor.report == nil, "cancel does not write")
-    app.confirm = { _, _ in true }
-    select(#selector(AppDelegate.applyPreset(_:)), id: "p2")
-    await eventually { app.monitor.report?.after != nil }
-    check(app.monitor.report?.receipt == .verified && app.monitor.report?.runtime == .disconnected, "independent facts")
-    check(fixture.service.config == manual && fixture.service.config.values["Router"] == nil, "old preset roundtrip")
-    check(app.previousConfiguration(for: fixture.service) == dhcp, "rollback checkpoint")
-    let firstPreset = wiredMenu().items.first { $0.action == #selector(AppDelegate.applyPreset(_:)) }
-    check(firstPreset?.title.contains("上次使用：直连") == true, "recent preset pinned")
-    check(app.monitor.report?.diagnostic.contains("Wi-Fi（en7）（未变化）") == true, "copyable report")
-    let args = CommandLine.arguments
-    var screenshot: URL?
-    if let index = args.firstIndex(of: "--render-fixture"), index + 1 < args.count {
-        screenshot = URL(fileURLWithPath: args[index + 1])
-    }
-    try checkPanel(app.monitor.report!, screenshot: screenshot)
-    select(#selector(AppDelegate.restorePrevious(_:)), id: "wired")
-    await eventually { app.monitor.report?.after != nil }
-    check(fixture.service.config == dhcp && app.previousConfiguration(for: fixture.service) == manual, "restore from real menu action")
-    fixture.fail = true
-    select(#selector(AppDelegate.applyPreset(_:)), id: "p1")
-    await eventually { app.monitor.report?.after != nil }
-    guard case .failed = app.monitor.report?.receipt else { fatalError("failure claimed success") }
-    check(app.previousConfiguration(for: fixture.service) == manual, "failure overwrote recovery")
-    check(fixture.service.config == dhcp && defaults.data(forKey: app.defaultsKey) == data, "failure changed configuration or preset")
-    fixture.fail = false
-    app.runEditor = { alert in
-        let fields = alert.accessoryView!.subviews.compactMap { $0 as? NSTextField }.filter(\.isEditable)
-        let values = ["IP 地址": "192.0.2.200", "子网掩码": "255.255.255.0", "网关（可选）": "", "保存名称": "机房"]
-        check(fields.count == values.count, "manual editor fields")
-        for field in fields { field.stringValue = values[field.accessibilityLabel()!]! }
-        return .alertFirstButtonReturn
-    }
-    select(#selector(AppDelegate.editManual(_:)), id: "wired")
-    await eventually { app.monitor.report?.after != nil }
-    check(fixture.service.config.address == "192.0.2.200" && fixture.service.config.values["Router"] == nil, "manual editor")
-    check(app.presets.last?.name == "机房" && app.presets.last?.router == "", "named preset persisted")
-    let encoded = try JSONDecoder().decode([Preset].self, from: defaults.data(forKey: app.defaultsKey)!)
-    check(encoded.count == 3 && encoded.last?.router == "", "existing presets retained")
-    select(#selector(AppDelegate.setDHCP(_:)), id: "wired")
-    await eventually { app.monitor.report?.after != nil }
-    check(fixture.service.config == dhcp && app.previousConfiguration(for: fixture.service)?.address == "192.0.2.200", "DHCP menu")
-    for index in 0..<4 {
-        app.presets.append(Preset(serviceID: fixture.service.id, name: "额外配置 \(index)",
-                                  address: "192.0.2.1", mask: "255.255.255.0", router: ""))
-    }
-    let compact = wiredMenu()
-    check(compact.items.filter { $0.action == #selector(AppDelegate.applyPreset(_:)) }.count == 3, "preset list crowded out actions")
-    check(compact.items.first { $0.title.hasPrefix("更多预设") }?.submenu?.items.count == 4, "other presets unreachable")
-    print("PASS manual editor → save empty gateway → DHCP → recovery snapshot")
-    print("PASS AppKit USB menu → legacy preset → cancel/apply → results → recent preset → restore → writer failure")
-}
-
 @MainActor private func polling() async {
     let fixture = Fixture()
     let monitor = SwitchMonitor(duration: 0.06, interval: 0.02, write: { _, _ in true }, route: { .absent },
@@ -224,37 +126,23 @@ private final class Fixture {
     print("PASS nonblocking wait → timeout → manual refresh, concurrent writes, slow read coalescing and uncertain readback")
 }
 
-@MainActor private func catalog() async {
-    let app = AppDelegate()
-    let fixture = Fixture().service
-    let release = DispatchSemaphore(value: 0)
-    var calls = 0
-    app.listServices = {
-        precondition(!Thread.isMainThread)
-        calls += 1
-        _ = release.wait(timeout: .now() + 1)
-        return [fixture]
-    }
-    let menu = NSMenu()
-    app.menuNeedsUpdate(menu)
-    check(app.catalog == nil && menu.items.contains { $0.title.contains("正在读取") }, "cold menu did not open")
-    for _ in 0..<5 { app.menuNeedsUpdate(menu) }
-    release.signal()
-    await eventually { app.catalog?.count == 1 }
-    app.menuNeedsUpdate(menu)
-    check(calls == 1 && menu.items.contains { $0.title.contains("en3") }, "warm menu coalescing")
-    print("PASS cold menu opens immediately, repeated opens coalesce, warm menu renders cached USB")
-}
-
 @main @MainActor enum Regression {
-    static func main() async throws {
-        _ = NSApplication.shared
-        NSApp.setActivationPolicy(.prohibited)
-        routes()
-        runtime()
-        try await menus()
-        await polling()
-        await catalog()
-        if CommandLine.arguments.contains("--local-menu") { checkLocalMenu() }
+    static func main() {
+        let app = NSApplication.shared
+        let native = CommandLine.arguments.contains("--native")
+        app.setActivationPolicy(native ? .accessory : .prohibited)
+        Task {
+            do {
+                routes()
+                runtime()
+                try routeScenarios()
+                try await workbenchFlow()
+                await polling()
+                print("PASS all 1.3 candidate regressions")
+                exit(0)
+            } catch { print(error); exit(1) }
+        }
+        app.run()
+        exit(2)
     }
 }

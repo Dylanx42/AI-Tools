@@ -77,6 +77,9 @@ func usbProduct(for device: String) -> String? {
 enum WriteReceipt: Equatable {
     case verified, alreadyMatched, failed(String), uncertain(String)
 
+    var needsCheckpoint: Bool {
+        switch self { case .verified, .uncertain: return true; default: return false }
+    }
     var accepted: Bool { self == .verified || self == .alreadyMatched }
 
     var text: String {

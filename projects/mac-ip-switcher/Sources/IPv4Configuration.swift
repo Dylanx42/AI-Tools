@@ -102,6 +102,8 @@ struct Service {
     var hardwareAddress: String?
     var linkActive: Bool?
     var devicePresent = true
+    var isEthernet = false
+    var wired: Bool { !isWiFi && (isEthernet || usb != nil) && device.range(of: #"^en[0-9]+$"#, options: .regularExpression) != nil }
 
     var displayName: String {
         let prefix = usb == nil ? "" : "USB 有线 · "
@@ -142,7 +144,8 @@ func services(only requestedID: String?) -> [Service] {
                        isWiFi: interfaceType == kSCNetworkInterfaceTypeIEEE80211,
                        usb: requestedID == nil && interfaceType == kSCNetworkInterfaceTypeEthernet ? usbProduct(for: device) : nil,
                        hardwareAddress: SCNetworkInterfaceGetHardwareAddressString(interface) as String?,
-                       linkActive: link?["Active"] as? Bool, devicePresent: if_nametoindex(device) != 0)
+                       linkActive: link?["Active"] as? Bool, devicePresent: if_nametoindex(device) != 0,
+                       isEthernet: interfaceType == kSCNetworkInterfaceTypeEthernet)
     }
 }
 
@@ -172,12 +175,17 @@ enum IPv4WriteError: LocalizedError {
 }
 
 final class IPv4Writer {
-    private let authorization: AuthorizationRef
+    let authorization: AuthorizationRef
 
-    init() throws {
+    init(route: Bool = false) throws {
         var reference: AuthorizationRef?
         let status = AuthorizationCreate(nil, nil, [], &reference)
         guard status == errAuthorizationSuccess, let reference else { throw IPv4WriteError.authorization(status) }
+        let rights = IPSRequestNetworkRights(reference, route)
+        guard rights == errAuthorizationSuccess else {
+            AuthorizationFree(reference, [])
+            throw IPv4WriteError.authorization(rights)
+        }
         authorization = reference
     }
 
@@ -185,9 +193,19 @@ final class IPv4Writer {
         AuthorizationFree(authorization, [])
     }
 
+    static func protectDefault(_ exit: DefaultExit, device: String) throws {
+        switch exit {
+        case .unknown: throw FieldError("无法确认当前默认出口，请刷新后重试。")
+        case .interface(let current, _) where current == device:
+            throw FieldError("所选有线网卡正在承载默认出口，请使用独立维护接口。")
+        default: break
+        }
+    }
+
     /// Updates only the selected service's IPv4 protocol in the same network location.
     @discardableResult
     func apply(_ desired: IPv4Configuration, to service: Service) throws -> Bool {
+        guard service.wired, service.devicePresent, if_nametoindex(service.device) != 0 else { throw IPv4WriteError.unavailable }
         if desired == service.config {
             guard let current = services(only: service.id).first(where: {
                 $0.recoveryKey == service.recoveryKey && $0.device == service.device && $0.canConfigure
@@ -210,6 +228,8 @@ final class IPv4Writer {
               SCNetworkServiceGetEnabled(target),
               let interface = SCNetworkServiceGetInterface(target),
               SCNetworkInterfaceGetBSDName(interface) as String? == service.device,
+              SCNetworkInterfaceGetInterfaceType(interface) == kSCNetworkInterfaceTypeEthernet,
+              SCNetworkInterfaceGetHardwareAddressString(interface) as String? == service.hardwareAddress,
               let proto = SCNetworkServiceCopyProtocol(target, kSCNetworkProtocolTypeIPv4),
               SCNetworkProtocolGetEnabled(proto) else {
             throw IPv4WriteError.unavailable
@@ -217,6 +237,7 @@ final class IPv4Writer {
         let actual = IPv4Configuration(values: SCNetworkProtocolGetConfiguration(proto) as? [String: Any] ?? [:])
         guard actual == service.config else { throw IPv4WriteError.changed }
 
+        try Self.protectDefault(DefaultExit.read(), device: service.device)
         guard stage(desired, for: proto) else {
             throw IPv4WriteError.system("准备 IPv4 配置", SCError())
         }

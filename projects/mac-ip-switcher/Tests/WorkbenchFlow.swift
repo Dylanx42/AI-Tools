@@ -1,0 +1,199 @@
+import AppKit
+import Security
+
+@MainActor private func waitFor(_ reason: String, _ condition: () -> Bool) async {
+    for _ in 0..<500 {
+        if condition() { return }
+        try? await Task.sleep(nanoseconds: 10_000_000)
+    }
+    fatalError(reason)
+}
+
+@MainActor private func capture(_ view: NSView, at url: URL) throws {
+    view.layoutSubtreeIfNeeded()
+    let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    let image = NSImage(size: view.bounds.size)
+    image.lockFocus()
+    view.effectiveAppearance.performAsCurrentDrawingAppearance {
+        let dark = view.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        NSColor(calibratedWhite: dark ? 0.13 : 0.965, alpha: 1).setFill(); view.bounds.fill()
+        let contents = NSImage(size: view.bounds.size); contents.addRepresentation(bitmap)
+        contents.draw(in: view.bounds, from: .zero, operation: .sourceOver, fraction: 1)
+    }
+    image.unlockFocus()
+    let png = NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+    try png.write(to: url)
+}
+
+@MainActor func workbenchFlow() async throws {
+    let args = CommandLine.arguments
+    let native = args.contains("--native")
+    var output: URL?
+    if let i = args.firstIndex(of: "--previews"), i+1 < args.count {
+        output = URL(fileURLWithPath: args[i+1], isDirectory: true)
+        try FileManager.default.createDirectory(at: output!, withIntermediateDirectories: true)
+    }
+    let domain = "local.ip-switcher.test." + UUID().uuidString
+    let prefs = UserDefaults(suiteName: domain)!
+    let f = Fixture()
+    defer {
+        prefs.removePersistentDomain(forName: domain)
+        try? FileManager.default.removeItem(at: f.directory)
+    }
+    let old = Data(#"[{"id":"p1","serviceID":"wired","name":"交换机维护","address":"192.0.2.42","mask":"255.255.255.0","router":""},{"id":"p2","serviceID":"wired","name":"设备直连","address":"192.0.2.88","mask":"255.255.255.0"}]"#.utf8)
+    prefs.set(old, forKey: "savedIPv4Presets")
+    let app = AppDelegate()
+    let authGate = DispatchSemaphore(value: 0)
+    var cancelAuth = false
+    app.defaults = prefs
+    app.listServices = { [f] in [f.service] }
+    app.monitor = SwitchMonitor(duration: 0, authorize: { _ in
+        guard authGate.wait(timeout: .now()+5) == .success else { throw FieldError("测试授权超时") }
+        if cancelAuth { throw IPv4WriteError.authorization(errAuthorizationCanceled) }
+        return f.access()
+    }, ledger: f.ledger, route: { .interface("en0", wifi: true) }, runtime: { _,_ in .ready(f.service.current.address) })
+    app.monitor.liveService = { _ in f.service }
+    app.configure(); app.setCatalog([f.service])
+    let bench = app.bench, window = bench.window
+    var returns = 0, opens = 0
+    app.foregroundPermitsReturn = { true }
+    app.present = { opens += 1; if native { bench.show() } }
+    app.returned = { returns += 1; if native { bench.show() } }
+    if native {
+        print("Native fixture: mounting status item")
+        app.mountStatusItem()
+        await waitFor("status anchor not attached") { app.status.button?.window != nil }
+        NSApp.activate(ignoringOtherApps: true)
+        await waitFor("fixture activation") { NSApp.isActive }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        let anchor = app.status.button!
+        FileHandle.standardError.write(Data("Test status anchor visible=\(anchor.window?.isVisible == true), frame=\(anchor.frame), action=\(String(describing: anchor.action))\n".utf8))
+        precondition(NSApp.sendAction(anchor.action!, to: anchor.target, from: anchor))
+        FileHandle.standardError.write(Data("Popover immediately after status action: \(app.popover.isShown)\n".utf8))
+        await waitFor("status item failed to open quick entry") { app.popover.isShown }
+    }
+    let quick = app.quick
+    quick.view.setFrameSize(quick.preferredContentSize)
+    if let output { try capture(quick.view, at: output.appendingPathComponent("快速入口.png")) }
+    precondition(quick.shortcuts.count == 2)
+    quick.shortcuts[0].performClick(nil)
+    precondition(opens == 1 && app.monitor.report?.phase == .draft && f.writes == 0)
+    // Add a route to the preset without retyping its IPv4 fields.
+    bench.adjust.performClick(nil)
+    precondition(bench.address.stringValue == "192.0.2.42")
+    if native {
+        await waitFor("editor did not become key") { window.isKeyWindow }
+        window.contentView!.layoutSubtreeIfNeeded()
+        precondition(window.makeFirstResponder(bench.address))
+        precondition(bench.address.currentEditor() != nil)
+        window.selectKeyView(following: bench.address)
+        await Task.yield()
+        precondition(bench.mask.currentEditor() === window.firstResponder)
+    }
+    bench.destination.stringValue = "198.51.100.0/24"; bench.nextHop.stringValue = "192.0.2.1"
+    bench.primary.performClick(nil)
+    await waitFor("route preview") { bench.primary.title == "确认并授权" && !bench.adjust.isHidden }
+    let operation = app.monitor.report!.id
+    precondition(bench.preview.stringValue.contains("默认出口不变") && f.mutations == 0)
+    if native {
+        await waitFor("workbench did not become key") { window.isKeyWindow }
+    }
+    if let output {
+        window.appearance = NSAppearance(named: .aqua)
+        try capture(window.contentView!, at: output.appendingPathComponent("工作台-预览.png"))
+    }
+    bench.primary.performClick(nil)
+    precondition(app.monitor.report?.phase == .authorizing && f.writes == 0)
+    var challenge: NSWindow?
+    if native {
+        let prompt = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 330, height: 86), styleMask: [.titled], backing: .buffered, defer: false)
+        prompt.title = "测试替身 · 授权边界"
+        prompt.isReleasedWhenClosed = false
+        prompt.center(); prompt.makeKeyAndOrderFront(nil)
+        await waitFor("fixture did not take key focus") { prompt.isKeyWindow && !window.isKeyWindow }
+        challenge = prompt
+    }
+    // A real authorization sheet has finished dismissing when the system API returns.
+    challenge?.orderOut(nil)
+    authGate.signal()
+    await waitFor("successful route and IPv4 write") { app.monitor.report?.after != nil }
+    precondition(app.monitor.report?.phase == .verified && app.monitor.report?.id == operation)
+    precondition(returns == (native ? 1 : 0) && f.writes == 1 && f.mutations == 1)
+    if native { await waitFor("same workbench did not regain key focus") { window.isKeyWindow }; challenge?.close() }
+    await waitFor("route ownership not shown") { bench.routeUndo.isEnabled }
+    precondition(bench.timeline.stringValue.contains("系统配置") && bench.timeline.stringValue.contains("接口状态"))
+    let content = window.contentView!
+    if let output {
+        try capture(content, at: output.appendingPathComponent("工作台-结果.png"))
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.setContentSize(window.contentMinSize)
+        content.layoutSubtreeIfNeeded()
+        try capture(content, at: output.appendingPathComponent("工作台-最小宽度-深色.png"))
+    }
+    for control in [bench.primary, bench.secondary, bench.adjust] where !control.isHidden {
+        precondition(content.bounds.contains(control.convert(control.bounds, to: content)), "footer clipped")
+        precondition(!control.title.isEmpty && control.fittingSize.width <= control.bounds.width+1)
+    }
+    precondition(bench.primary.keyEquivalent == "\r" && bench.address.nextKeyView === bench.mask)
+    app.setCatalog([f.service])
+    precondition(app.monitor.report!.events.map(\.phase) == [.draft, .authorizing, .writing, .verified])
+    precondition(bench.primary.title == "预览恢复" && bench.restoreButton.isEnabled)
+    bench.primary.performClick(nil)
+    precondition(app.monitor.report?.phase == .draft && app.monitor.report?.plan.restoring == true)
+    let history = AppDelegate()
+    history.defaults = prefs; history.configure()
+    let other = Service(locationID: "bench", id: "second", name: "备用网卡", device: "en9", enabled: true,
+                        ipv4Enabled: true, config: f.manual, current: f.manual, isEthernet: true)
+    history.setCatalog([other, f.service]); history.selected = other
+    history.bench.recent()
+    precondition(history.bench.primary.title == "预览恢复")
+    history.bench.primary.performClick(nil)
+    precondition(history.monitor.report?.service.id == f.service.id && history.monitor.report?.target == f.original)
+    history.setCatalog([other]); history.bench.recent()
+    precondition(!history.bench.restoreButton.isEnabled && history.bench.primary.title != "预览恢复")
+    bench.primary.performClick(nil)
+    if native { window.close() } else { bench.focus.relinquish() }
+    authGate.signal()
+    await waitFor("restore") { app.monitor.report?.after != nil }
+    precondition(f.service.config == f.original && f.mutations == 2 && returns == (native ? 1 : 0))
+    precondition(prefs.bool(forKey: "unreadV13"))
+    let resume = AppDelegate()
+    resume.defaults = prefs; resume.listServices = { [f.service] }
+    resume.monitor = SwitchMonitor(authorize: { _ in fatalError("unexpected restart authorization") }, ledger: f.ledger)
+    resume.configure(); resume.setCatalog([f.service])
+    resume.openWorkbench()
+    precondition(resume.bench.timeline.stringValue.contains("已核对") && resume.bench.note.stringValue.contains("撤销完成"))
+    precondition(!prefs.bool(forKey: "unreadV13"))
+    app.setCatalog([f.service])
+    quick.shortcuts[0].performClick(nil)
+    cancelAuth = true
+    bench.primary.performClick(nil); authGate.signal()
+    await waitFor("cancelled grant") { app.monitor.report?.phase == .cancelled }
+    precondition(f.writes == 2 && f.mutations == 2)
+    let cancelledID = app.monitor.report!.id
+    quick.shortcuts[1].performClick(nil)
+    precondition(app.monitor.report?.id != cancelledID && app.monitor.report?.phase == .draft)
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    precondition(app.monitor.report?.after == nil)
+    bench.secondary.performClick(nil)
+    precondition(app.monitor.report?.phase == .cancelled)
+    cancelAuth = false
+    bench.probe()
+    precondition(app.monitor.report?.plan.probe == true)
+    bench.primary.performClick(nil); authGate.signal()
+    await waitFor("authorization-only flow") { app.monitor.report?.phase == .verified }
+    precondition(app.monitor.report?.receipt == nil && f.writes == 2 && f.mutations == 2)
+    var focus = ReturnFocus()
+    focus.arm(operation, key: true)
+    precondition(!focus.consume(UUID(), visible: true, foregroundAllowed: true))
+    focus.relinquish()
+    precondition(!focus.consume(operation, visible: true, foregroundAllowed: true))
+    focus.arm(operation, key: true)
+    precondition(!focus.consume(operation, visible: true, foregroundAllowed: false))
+    if native {
+        NSStatusBar.system.removeStatusItem(app.status)
+        window.close()
+    }
+    print("PASS \(native ? "visible status item → popover → key NSWindow" : "AppKit quick actions") → preset + route preview → simulated grant → one return → verified → restore, close/unread/restart, cancellation, stale callback and authorization-only path")
+}
