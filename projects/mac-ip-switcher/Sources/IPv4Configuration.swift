@@ -97,13 +97,26 @@ struct Service {
     let config: IPv4Configuration
     let current: IPv4Configuration
 
+    var isWiFi = false
+    var usb: String?
+    var hardwareAddress: String?
+    var linkActive: Bool?
+    var devicePresent = true
+
+    var displayName: String {
+        let prefix = usb == nil ? "" : "USB 有线 · "
+        return "\(prefix)\(name) · \(device)"
+    }
+
     var canConfigure: Bool { enabled && ipv4Enabled }
     var recoveryKey: String { "\(locationID)/\(id)" }
 }
 
 private let preferencesName = "IP 快捷设置" as CFString
 
-func services() -> [Service] {
+func services() -> [Service] { services(only: nil) }
+
+func services(only requestedID: String?) -> [Service] {
     guard let prefs = SCPreferencesCreate(nil, preferencesName, nil),
           let set = SCNetworkSetCopyCurrent(prefs),
           let locationID = SCNetworkSetGetSetID(set) as String?,
@@ -111,6 +124,7 @@ func services() -> [Service] {
     let store = SCDynamicStoreCreate(nil, preferencesName, nil, nil)
     return list.compactMap { service in
         guard let id = SCNetworkServiceGetServiceID(service) as String?,
+              requestedID == nil || requestedID == id,
               let name = SCNetworkServiceGetName(service) as String?,
               let interface = SCNetworkServiceGetInterface(service),
               let device = SCNetworkInterfaceGetBSDName(interface) as String? else { return nil }
@@ -119,10 +133,16 @@ func services() -> [Service] {
         let current = store.flatMap {
             SCDynamicStoreCopyValue($0, "State:/Network/Service/\(id)/IPv4" as CFString) as? [String: Any]
         } ?? [:]
+        let interfaceType = SCNetworkInterfaceGetInterfaceType(interface)
+        let link = store.flatMap { SCDynamicStoreCopyValue($0, "State:/Network/Interface/\(device)/Link" as CFString) as? [String: Any] }
         return Service(locationID: locationID, id: id, name: name, device: device,
                        enabled: SCNetworkServiceGetEnabled(service),
                        ipv4Enabled: proto.map { SCNetworkProtocolGetEnabled($0) } ?? false,
-                       config: IPv4Configuration(values: values), current: IPv4Configuration(values: current))
+                       config: IPv4Configuration(values: values), current: IPv4Configuration(values: current),
+                       isWiFi: interfaceType == kSCNetworkInterfaceTypeIEEE80211,
+                       usb: requestedID == nil && interfaceType == kSCNetworkInterfaceTypeEthernet ? usbProduct(for: device) : nil,
+                       hardwareAddress: SCNetworkInterfaceGetHardwareAddressString(interface) as String?,
+                       linkActive: link?["Active"] as? Bool, devicePresent: if_nametoindex(device) != 0)
     }
 }
 
@@ -168,7 +188,13 @@ final class IPv4Writer {
     /// Updates only the selected service's IPv4 protocol in the same network location.
     @discardableResult
     func apply(_ desired: IPv4Configuration, to service: Service) throws -> Bool {
-        guard desired != service.config else { return false }
+        if desired == service.config {
+            guard let current = services(only: service.id).first(where: {
+                $0.recoveryKey == service.recoveryKey && $0.device == service.device && $0.canConfigure
+            }) else { throw IPv4WriteError.unavailable }
+            guard current.config == desired else { throw IPv4WriteError.changed }
+            return false
+        }
         guard let prefs = SCPreferencesCreateWithAuthorization(nil, preferencesName, nil, authorization) else {
             throw IPv4WriteError.system("打开系统网络设置", SCError())
         }
