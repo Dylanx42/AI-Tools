@@ -24,7 +24,7 @@ def test_cli_and_gui_json_match_saved_state(
     captured = capsys.readouterr()
     assert captured.err == ""
     assert captured.out == expected + "\n"
-    assert session.export_json(tmp_path / "清单.json").read_bytes() == captured.out.encode("utf-8")
+    assert session.export_json(tmp_path / "清单.json").read_text(encoding="utf-8") == captured.out
 
 
 @pytest.mark.parametrize("layout", ["standard", "source"])

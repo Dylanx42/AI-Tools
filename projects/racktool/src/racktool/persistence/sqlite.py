@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -283,9 +284,10 @@ def load_project(path: Path) -> RackProject:
     project_path = normalize_path(path)
     if not project_path.is_file():
         raise FileNotFoundError(project_path)
-    connection = _connect_readonly(project_path)
-    try:
-        project_row = connection.execute(
+    # An exception traceback can retain the active row iterator. Finalize its
+    # statement before closing SQLite so Windows can remove a rejected backup.
+    with closing(_connect_readonly(project_path)) as connection, closing(connection.cursor()) as cursor:
+        project_row = cursor.execute(
             """
             SELECT project_id, source_workbook, workbook_fingerprint, layout_fingerprint,
                    profile_id, metadata_json
@@ -304,35 +306,35 @@ def load_project(path: Path) -> RackProject:
         ) = project_row[0]
         racks = [
             _rack(_entity_payload(payload, "rack_id", rack_id))
-            for rack_id, payload in connection.execute(
+            for rack_id, payload in cursor.execute(
                 "SELECT rack_id, payload_json FROM racks WHERE project_id = ? ORDER BY rack_id",
                 (project_id,),
             )
         ]
         devices = [
             _device(_entity_payload(payload, "device_id", device_id))
-            for device_id, payload in connection.execute(
+            for device_id, payload in cursor.execute(
                 "SELECT device_id, payload_json FROM devices WHERE project_id = ? ORDER BY device_id",
                 (project_id,),
             )
         ]
         placements = [
             _placement(_entity_payload(payload, "placement_id", placement_id))
-            for placement_id, payload in connection.execute(
+            for placement_id, payload in cursor.execute(
                 "SELECT placement_id, payload_json FROM placements WHERE project_id = ? ORDER BY placement_id",
                 (project_id,),
             )
         ]
         mappings = [
             _mapping(_entity_payload(payload, "mapping_id", mapping_id))
-            for mapping_id, payload in connection.execute(
+            for mapping_id, payload in cursor.execute(
                 "SELECT mapping_id, payload_json FROM mappings WHERE project_id = ? ORDER BY mapping_id",
                 (project_id,),
             )
         ]
         conflicts = [
             _conflict(_load(payload))
-            for (_, payload,) in connection.execute(
+            for (_, payload,) in cursor.execute(
                 "SELECT conflict_index, payload_json FROM conflicts WHERE project_id = ? ORDER BY conflict_index",
                 (project_id,),
             )
@@ -362,8 +364,6 @@ def load_project(path: Path) -> RackProject:
         load_stored_profile(project.profile_id, project.metadata)
         _validate_references(project)
         return project
-    finally:
-        connection.close()
 
 
 def _validate_references(project: RackProject) -> None:
