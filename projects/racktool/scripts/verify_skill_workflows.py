@@ -97,6 +97,8 @@ def _edit_position_table(path: Path, device_id: str, values: dict[str, str | int
 
 
 def verify(output: Path, runner: Path | None = None) -> dict[str, Any]:
+    if not __debug__:
+        raise RuntimeError("Workflow verification requires assertions. Run Python without -O or PYTHONOPTIMIZE.")
     if output.exists():
         raise FileExistsError("Use a new evidence directory; existing data is never overwritten")
     output.mkdir(parents=True)

@@ -205,3 +205,18 @@ def test_axis_coordinates_without_fixed_fallback_are_rejected() -> None:
 
     with pytest.raises(ProfileValidationError, match="require fixed coordinate fallback"):
         validate_profile_data(payload)
+
+
+@pytest.mark.parametrize("value", [False, 1.0])
+def test_schema_version_accepts_only_integer_one(value: object) -> None:
+    with pytest.raises(ProfileValidationError, match="integer 1"):
+        validate_profile_data({**VALID_PROFILE, "schema_version": value})
+
+
+@pytest.mark.parametrize("title", ["A0:B1", "A1$:B1"])
+def test_profile_rejects_invalid_coordinate_title(title: str) -> None:
+    payload = {**VALID_PROFILE, "rack": {
+        "title": {"mode": "fixed_range", "range": title}, "height": {"mode": "infer_from_u_axis"},
+    }}
+    with pytest.raises(ProfileValidationError, match=r"profile.rack.title.range"):
+        validate_profile_data(payload)

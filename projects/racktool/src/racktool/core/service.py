@@ -4,8 +4,10 @@ import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
+from stat import S_ISREG
+from tempfile import TemporaryDirectory
 
-from racktool.core.backup import create_backup, create_temp_copy, discard_backup, restore_backup
+from racktool.core.backup import create_backup, discard_backup, restore_backup
 from racktool.core.identity import normalize_path, sha256_file, unique_suffix
 from racktool.core.project import (
     _rescan_snapshot,
@@ -23,6 +25,7 @@ from racktool.core.storage import (
 from racktool.core.sync import WritePlan, WriteResult, apply_writeback
 from racktool.models.project import RackProject, RescanResult
 from racktool.persistence import load_project, save_project
+from racktool.persistence.publication import publish_staged
 from racktool.profiles.schema import LayoutProfile
 
 
@@ -132,6 +135,48 @@ def load_project_state(database: Path) -> RackProject:
     return load_project(normalize_path(database))
 
 
+def _database_revision(database: Path) -> tuple[os.stat_result, str] | None:
+    try:
+        info = database.lstat()
+    except FileNotFoundError:
+        return None
+    if not S_ISREG(info.st_mode):
+        raise ValueError("The project database must be a regular file")
+    return info, sha256_file(database)
+
+
+def _publish_bound_project(
+    project: RackProject,
+    source: Path,
+    database: Path,
+    revision: tuple[os.stat_result, str] | None,
+    *,
+    source_changed_message: str,
+) -> RackProject:
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".racktool-project-", dir=database.parent) as staging:
+        candidate = Path(staging) / "project.sqlite"
+        save_project(candidate, project)
+        persisted = load_project(candidate)
+        digest = sha256_file(database) if revision is not None else None
+        if sha256_file(source) != persisted.workbook_fingerprint:
+            raise ValueError(source_changed_message)
+        if revision is not None:
+            previous, previous_digest = revision
+            current = database.lstat()
+            if (
+                digest != previous_digest
+                or not os.path.samestat(previous, current)
+                or previous.st_size != current.st_size
+                or previous.st_mtime_ns != current.st_mtime_ns
+                or previous.st_ctime_ns != current.st_ctime_ns
+            ):
+                raise ValueError("The project database changed during persistence")
+        # All checks precede publication. A rejected candidate owns only its staging directory.
+        publish_staged(candidate, database, overwrite=revision is not None)
+        return persisted
+
+
 def import_project(
     workbook: Path,
     database: Path,
@@ -143,72 +188,45 @@ def import_project(
     database_path = normalize_path(database)
     if source == database_path:
         raise ValueError("The project database must not overwrite the source workbook")
-    if expected_sha256 is not None:
-        if len(expected_sha256) != 64 or any(character not in "0123456789abcdef" for character in expected_sha256):
-            raise ValueError("expected_sha256 must be a lowercase SHA256 digest")
-        if sha256_file(source) != expected_sha256:
-            raise ValueError("Source SHA256 no longer matches the reviewed layout; analyze again")
-        snapshot = create_temp_copy(source)
-        try:
-            if sha256_file(snapshot) != expected_sha256:
-                raise ValueError("The source changed while capturing the import snapshot")
-            project = import_workbook(snapshot, profile=profile)
-            if project.workbook_fingerprint != expected_sha256 or sha256_file(source) != expected_sha256:
-                raise ValueError("The source changed while validating the import snapshot")
-            project = replace(project, source_workbook=str(source))
-        finally:
-            snapshot.unlink(missing_ok=True)
-    else:
-        project = import_workbook(source, profile=profile)
+    if expected_sha256 is not None and (
+        len(expected_sha256) != 64 or any(c not in "0123456789abcdef" for c in expected_sha256)
+    ):
+        raise ValueError("expected_sha256 must be a lowercase SHA256 digest")
+    revision = _database_revision(database_path)
+    if expected_sha256 is not None and sha256_file(source) != expected_sha256:
+        raise ValueError("Source SHA256 no longer matches the reviewed layout; analyze again")
+    project = import_workbook(source, profile=profile)
+    fingerprint = project.workbook_fingerprint
+    if expected_sha256 is not None and fingerprint != expected_sha256:
+        raise ValueError("The import snapshot no longer matches the reviewed SHA256")
     errors = project_error_conflicts(project)
     if errors:
         raise ValueError("; ".join(item.message for item in errors))
-    database_backup = (
-        create_backup(database_path, kind="transaction") if database_path.is_file() else None
+    if sha256_file(source) != fingerprint:
+        raise ValueError("The source changed before project persistence")
+    return _publish_bound_project(
+        project, source, database_path, revision,
+        source_changed_message="The source changed during project persistence",
     )
-    try:
-        if expected_sha256 is not None and sha256_file(source) != expected_sha256:
-            raise ValueError("The source changed before project persistence")
-        save_project(database_path, project)
-        persisted = load_project(database_path)
-        if expected_sha256 is not None and sha256_file(source) != expected_sha256:
-            raise ValueError("The source changed during project persistence")
-    except Exception:
-        _restore_database(database_backup, database_path)
-        if expected_sha256 is not None and database_backup is None:
-            database_path.unlink(missing_ok=True)
-        _discard(database_backup)
-        raise
-    _discard(database_backup)
-    return persisted
 
 
 def rescan_project(workbook: Path, database: Path) -> RescanResult:
     source = normalize_path(workbook)
     database_path = normalize_path(database)
+    revision = _database_revision(database_path)
+    if revision is None:
+        raise FileNotFoundError(database_path)
     current = load_project(database_path)
     result = rescan_workbook(source, current)
     if not result.accepted:
         return result
-    database_backup = create_backup(database_path, kind="transaction")
-    try:
-        save_project(database_path, result.project)
-    except Exception:
-        _restore_database(database_backup, database_path)
-        _discard(database_backup)
-        raise
-    _discard(database_backup)
-    return RescanResult(
-        project=load_project(database_path),
-        accepted=result.accepted,
-        conflicts=result.conflicts,
-        created_rack_ids=result.created_rack_ids,
-        missing_rack_ids=result.missing_rack_ids,
-        created_device_ids=result.created_device_ids,
-        updated_device_ids=result.updated_device_ids,
-        unchanged_device_ids=result.unchanged_device_ids,
-        missing_device_ids=result.missing_device_ids,
+    if sha256_file(source) != result.project.workbook_fingerprint:
+        raise ValueError("The source changed before persisting the rescan")
+    persisted = _publish_bound_project(
+        result.project, source, database_path, revision,
+        source_changed_message="The source changed while persisting the rescan",
     )
+    return replace(result, project=persisted)
 
 
 def commit_write_plan(
@@ -228,15 +246,7 @@ def commit_write_plan(
         return result
     if not result.plan.actions:
         _discard(database_backup)
-        return WriteResult(
-            status=result.status,
-            plan=result.plan,
-            backup_path=result.backup_path,
-            output_path=result.output_path,
-            project=current,
-            message=result.message,
-            errors=result.errors,
-        )
+        return replace(result, project=current)
     try:
         save_project(database_path, result.project)
         persisted = load_project(database_path)
@@ -276,15 +286,7 @@ def commit_write_plan(
             errors=(str(error), *rollback_errors),
         )
     _discard(database_backup)
-    return WriteResult(
-        status=result.status,
-        plan=result.plan,
-        backup_path=result.backup_path,
-        output_path=result.output_path,
-        project=persisted,
-        message=result.message,
-        errors=result.errors,
-    )
+    return replace(result, project=persisted)
 
 
 def restore_project_backup(
@@ -292,44 +294,50 @@ def restore_project_backup(
     database: Path,
     backup: Path,
 ) -> RackProject:
+    from tempfile import mkdtemp
+
+    from racktool.core.backup import (
+        copy_backup_to,
+        publish_recovery_backup,
+        rotate_recovery_backups,
+    )
+    from racktool.core.storage import workbook_backup_directory
+
     source = normalize_path(workbook)
     database_path = normalize_path(database)
     current = load_project(database_path)
     errors = project_error_conflicts(current)
     if errors:
         raise ValueError("; ".join(item.message for item in errors))
-    workbook_rollback = create_backup(source)
-    try:
-        database_rollback = create_backup(database_path, kind="transaction")
-    except Exception:
-        _discard(workbook_rollback)
-        raise
+    # Retention scans files directly under backups/. A private subdirectory on
+    # the same filesystem keeps both rollback images outside all cleanup scans.
+    recovery_directory = workbook_backup_directory(source)
+    recovery_directory.mkdir(parents=True, exist_ok=True)
+    staging = Path(mkdtemp(prefix=".restore-", dir=recovery_directory))
+    workbook_rollback: Path | None = None
     restored_project: RackProject | None = None
 
     def validate_restore(candidate: Path) -> None:
-        nonlocal restored_project
+        nonlocal restored_project, workbook_rollback
         restored_project = _validated_rescan(candidate, source, current)
+        workbook_rollback = copy_backup_to(source, staging, verify=True)
 
     try:
+        database_rollback = copy_backup_to(database_path, staging, verify=True)
         restore_backup(backup, source, validator=validate_restore)
     except Exception:
-        _discard(workbook_rollback)
-        _discard(database_rollback)
+        shutil.rmtree(staging, ignore_errors=True)
         raise
-    if restored_project is None:
-        _discard(workbook_rollback)
-        _discard(database_rollback)
-        raise RuntimeError("Backup validation did not produce a project state")
+    if restored_project is None or workbook_rollback is None:
+        raise RuntimeError(f"Backup validation did not produce a project state; recovery files: {staging}")
     try:
         save_project(database_path, restored_project)
         persisted = load_project(database_path)
-    except Exception:
+        publish_recovery_backup(workbook_rollback, recovery_directory)
+    except Exception as error:
         rollback_errors: list[str] = []
-        database_restored = False
-        workbook_restored = False
         try:
             _restore_database(database_rollback, database_path)
-            database_restored = True
         except Exception as rollback_error:  # noqa: BLE001
             rollback_errors.append(f"database rollback failed: {rollback_error}")
         try:
@@ -341,15 +349,15 @@ def restore_project_backup(
                 source,
                 validator=validate_workbook_rollback,
             )
-            workbook_restored = True
         except Exception as rollback_error:  # noqa: BLE001
             rollback_errors.append(f"workbook rollback failed: {rollback_error}")
-        if database_restored:
-            _discard(database_rollback)
-        if workbook_restored:
-            _discard(workbook_rollback)
         if rollback_errors:
-            raise RuntimeError("; ".join(rollback_errors))
+            raise RuntimeError(
+                f"Restore failed: {error}. {'; '.join(rollback_errors)}. "
+                f"Retained workbook: {workbook_rollback}. Retained database: {database_rollback}"
+            ) from error
+        shutil.rmtree(staging, ignore_errors=True)
         raise
-    _discard(database_rollback)
+    shutil.rmtree(staging, ignore_errors=True)
+    rotate_recovery_backups(source)
     return persisted

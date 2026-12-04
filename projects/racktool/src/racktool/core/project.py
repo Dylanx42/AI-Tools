@@ -3,13 +3,13 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Literal
 
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.cell import range_boundaries
 
 from racktool.core.analyzer import analyze_workbook
 from racktool.core.identity import IdFactory, default_id_factory, normalize_path, sha256_file
+from racktool.core.workbook import captured_workbook
 from racktool.models.analysis import (
     DeviceCandidate,
     PlacementCandidate,
@@ -23,8 +23,10 @@ from racktool.models.project import (
     RackProject,
     RescanResult,
     SourceMapping,
+    distinct_conflicts,
+    make_conflict,
 )
-from racktool.profiles.fingerprint import fingerprint_workbook
+from racktool.profiles.fingerprint import fingerprint_analysis
 from racktool.profiles.schema import LayoutProfile, ProfileError
 from racktool.profiles.storage import (
     load_stored_profile,
@@ -76,43 +78,6 @@ def _rack_bounds(rack: RackCandidate) -> CellRange:
     )
 
 
-def _conflict(
-    code: str,
-    message: str,
-    *,
-    severity: Literal["warning", "error"] = "error",
-    entity_ids: list[str] | None = None,
-    candidate_refs: list[str] | None = None,
-    evidence: list[str] | None = None,
-) -> IdentityConflict:
-    return IdentityConflict(
-        code=code,
-        severity=severity,
-        message=message,
-        entity_ids=entity_ids or [],
-        candidate_refs=candidate_refs or [],
-        evidence=evidence or [],
-    )
-
-
-def _dedupe_conflicts(items: list[IdentityConflict]) -> list[IdentityConflict]:
-    seen: set[tuple[object, ...]] = set()
-    result: list[IdentityConflict] = []
-    for item in items:
-        key = (
-            item.code,
-            item.severity,
-            item.message,
-            tuple(item.entity_ids),
-            tuple(item.candidate_refs),
-            tuple(item.evidence),
-        )
-        if key not in seen:
-            seen.add(key)
-            result.append(item)
-    return result
-
-
 def _analysis_conflicts(analysis: WorkbookAnalysis) -> list[IdentityConflict]:
     conflicts: list[IdentityConflict] = []
     for sheet in analysis.sheets:
@@ -120,7 +85,7 @@ def _analysis_conflicts(analysis: WorkbookAnalysis) -> list[IdentityConflict]:
             if issue.severity == "info":
                 continue
             conflicts.append(
-                _conflict(
+                make_conflict(
                     issue.code,
                     issue.message,
                     severity=issue.severity,
@@ -148,7 +113,7 @@ def _observations(
         for sheet_placement in sheet.placements:
             if sheet_placement.device_candidate_id in placement_by_device:
                 conflicts.append(
-                    _conflict(
+                    make_conflict(
                         "ambiguous-device-placement",
                         "A device candidate has multiple placements",
                         candidate_refs=[sheet_placement.device_candidate_id],
@@ -161,7 +126,7 @@ def _observations(
             candidate_placement = placement_by_device.get(device_id)
             if candidate_placement is None:
                 conflicts.append(
-                    _conflict(
+                    make_conflict(
                         "unplaced-device-candidate",
                         "A device candidate has no rack placement",
                         candidate_refs=[device_id],
@@ -170,7 +135,7 @@ def _observations(
                 continue
             if candidate_placement.rack_candidate_id not in rack_ids:
                 conflicts.append(
-                    _conflict(
+                    make_conflict(
                         "unmapped-device-rack",
                         "A device placement references an unknown rack candidate",
                         candidate_refs=[device_id, candidate_placement.rack_candidate_id],
@@ -260,7 +225,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
         load_stored_profile(project.profile_id, project.metadata)
     except ProfileError as error:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "invalid-stored-profile",
                 "Project Profile semantics are missing, damaged, or inconsistent",
                 evidence=[str(error)],
@@ -269,21 +234,23 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
     racks_by_id = {item.rack_id: item for item in project.racks}
     devices_by_id = {item.device_id: item for item in project.devices}
     if len(racks_by_id) != len(project.racks):
-        conflicts.append(_conflict("duplicate-rack-id", "Rack identities are not unique"))
+        conflicts.append(make_conflict("duplicate-rack-id", "Rack identities are not unique"))
     if len(devices_by_id) != len(project.devices):
-        conflicts.append(_conflict("duplicate-device-id", "Device identities are not unique"))
+        conflicts.append(make_conflict("duplicate-device-id", "Device identities are not unique"))
     if len({item.placement_id for item in project.placements}) != len(project.placements):
-        conflicts.append(_conflict("duplicate-placement-id", "Placement identities are not unique"))
+        conflicts.append(make_conflict("duplicate-placement-id", "Placement identities are not unique"))
     if len({item.mapping_id for item in project.mappings}) != len(project.mappings):
-        conflicts.append(_conflict("duplicate-mapping-id", "Mapping identities are not unique"))
+        conflicts.append(make_conflict("duplicate-mapping-id", "Mapping identities are not unique"))
 
     active_placements: dict[str, list[Placement]] = defaultdict(list)
-    occupied: dict[tuple[str, int], list[str]] = defaultdict(list)
+    mapped_row_bounds: dict[str, tuple[int, int]] = {}
+    occupied: dict[tuple[str, int], str] = {}
+    overlapping: set[str] = set()
     for placement in project.placements:
         rack = racks_by_id.get(placement.rack_id)
         if placement.device_id not in devices_by_id or rack is None:
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "dangling-placement-reference",
                     "A Placement references an unknown device or rack",
                     entity_ids=[placement.placement_id],
@@ -294,42 +261,46 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
             active_placements[placement.device_id].append(placement)
             if rack.status != "active":
                 conflicts.append(
-                    _conflict(
+                    make_conflict(
                         "active-placement-on-missing-rack",
                         "An active Placement references a missing rack",
                         entity_ids=[placement.placement_id, rack.rack_id],
                     )
                 )
-            units = range(
-                min(placement.start_u, placement.end_u),
-                max(placement.start_u, placement.end_u) + 1,
-            )
+            low, high = sorted((placement.start_u, placement.end_u))
+            # For an oversized span, visit the actual axis instead of every claimed U.
+            units: range | list[int] = range(low, high + 1)
+            if high - low + 1 > len(rack.u_to_row):
+                units = [u for u in rack.u_to_row if low <= u <= high]
+            mapped_rows = []
             for unit in units:
-                if unit < 1 or unit > rack.height_u or unit not in rack.u_to_row:
-                    conflicts.append(
-                        _conflict(
-                            "placement-out-of-rack-bounds",
-                            "An active Placement is outside its rack U axis",
-                            entity_ids=[placement.placement_id, rack.rack_id],
-                        )
+                row = rack.u_to_row.get(unit)
+                if row is None:
+                    continue
+                mapped_rows.append(row)
+                if unit <= rack.height_u:
+                    key = (rack.rack_id, unit)
+                    if key in occupied:
+                        overlapping.update((occupied[key], placement.placement_id))
+                    else:
+                        occupied[key] = placement.placement_id
+            if high > rack.height_u or len(mapped_rows) != high - low + 1:
+                conflicts.append(
+                    make_conflict(
+                        "placement-out-of-rack-bounds",
+                        "An active Placement is outside its rack U axis",
+                        entity_ids=[placement.placement_id, rack.rack_id],
                     )
-                    break
-                occupied[(rack.rack_id, unit)].append(placement.placement_id)
+                )
+            if mapped_rows:
+                mapped_row_bounds[placement.device_id] = min(mapped_rows), max(mapped_rows)
 
-    overlapping = sorted(
-        {
-            placement_id
-            for placement_ids in occupied.values()
-            if len(placement_ids) > 1
-            for placement_id in placement_ids
-        }
-    )
     if overlapping:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "overlapping-active-placements",
                 "Active placements overlap",
-                entity_ids=overlapping,
+                entity_ids=sorted(overlapping),
             )
         )
 
@@ -338,7 +309,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
     for mapping in project.mappings:
         if mapping.device_id is not None and mapping.device_id not in devices_by_id:
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "dangling-device-mapping",
                     "A Mapping references an unknown device",
                     entity_ids=[mapping.mapping_id, mapping.device_id],
@@ -346,7 +317,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
             )
         if mapping.rack_id is not None and mapping.rack_id not in racks_by_id:
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "dangling-rack-mapping",
                     "A Mapping references an unknown rack",
                     entity_ids=[mapping.mapping_id, mapping.rack_id],
@@ -367,7 +338,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
             ]
             if len(current_mappings) != 1:
                 conflicts.append(
-                    _conflict(
+                    make_conflict(
                         "ambiguous-rack-mapping",
                         "An active rack must have exactly one current source Mapping",
                         entity_ids=[
@@ -383,7 +354,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
                     or mapping.source_range != rack.title_range
                 ):
                     conflicts.append(
-                        _conflict(
+                        make_conflict(
                             "rack-mapping-source-mismatch",
                             "Rack identity and source Mapping disagree on title location",
                             entity_ids=[rack.rack_id, mapping.mapping_id],
@@ -395,7 +366,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
         mappings = device_mappings.get(device.device_id, [])
         if len(placements) > 1:
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "ambiguous-active-placement",
                     "A device has multiple active Placements",
                     entity_ids=[device.device_id, *[item.placement_id for item in placements]],
@@ -410,7 +381,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
             ]
             if len(active_mappings) != 1:
                 conflicts.append(
-                    _conflict(
+                    make_conflict(
                         "ambiguous-device-mapping",
                         "An active device must have exactly one current source Mapping",
                         entity_ids=[
@@ -423,7 +394,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
             mapping = active_mappings[0]
             if mapping.rack_id != placement.rack_id:
                 conflicts.append(
-                    _conflict(
+                    make_conflict(
                         "mapping-placement-rack-mismatch",
                         "Device Mapping and Placement disagree on rack identity",
                         entity_ids=[
@@ -439,7 +410,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
                     source = _cell_range(mapping.source_range)
                 except ValueError:
                     conflicts.append(
-                        _conflict(
+                        make_conflict(
                             "invalid-device-source-range",
                             "Device Mapping has an invalid source range",
                             entity_ids=[mapping.mapping_id],
@@ -448,7 +419,7 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
                 else:
                     if mapping.sheet_name != rack.source_sheet:
                         conflicts.append(
-                            _conflict(
+                            make_conflict(
                                 "mapping-sheet-rack-mismatch",
                                 "Device Mapping and rack disagree on source Sheet",
                                 entity_ids=[mapping.mapping_id, rack.rack_id],
@@ -458,27 +429,15 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
                         set(rack.device_columns)
                     ):
                         conflicts.append(
-                            _conflict(
+                            make_conflict(
                                 "mapping-outside-rack-columns",
                                 "Device Mapping is outside its rack device columns",
                                 entity_ids=[mapping.mapping_id, rack.rack_id],
                             )
                         )
-                    expected_rows = [
-                        rack.u_to_row[unit]
-                        for unit in range(
-                            min(placement.start_u, placement.end_u),
-                            max(placement.start_u, placement.end_u) + 1,
-                        )
-                        if unit in rack.u_to_row
-                    ]
-                    if (
-                        not expected_rows
-                        or source.min_row != min(expected_rows)
-                        or source.max_row != max(expected_rows)
-                    ):
+                    if mapped_row_bounds.get(device.device_id) != (source.min_row, source.max_row):
                         conflicts.append(
-                            _conflict(
+                            make_conflict(
                                 "mapping-placement-range-mismatch",
                                 "Device Mapping range and Placement U coordinates disagree",
                                 entity_ids=[
@@ -487,11 +446,11 @@ def validate_project(project: RackProject) -> list[IdentityConflict]:
                                 ],
                             )
                         )
-    return _dedupe_conflicts(conflicts)
+    return distinct_conflicts(conflicts)
 
 
 def project_error_conflicts(project: RackProject) -> list[IdentityConflict]:
-    return _dedupe_conflicts(
+    return distinct_conflicts(
         [item for item in project.conflicts if item.severity == "error"]
         + [item for item in validate_project(project) if item.severity == "error"]
     )
@@ -503,7 +462,7 @@ def _with_validation(
 ) -> RackProject:
     return replace(
         project,
-        conflicts=_dedupe_conflicts(base_conflicts + validate_project(project)),
+        conflicts=distinct_conflicts(base_conflicts + validate_project(project)),
     )
 
 
@@ -518,7 +477,7 @@ def _build_from_analysis(
     source = normalize_path(workbook_path)
     normalized_profile = normalize_profile(profile) if profile is not None else None
     profile_id = normalized_profile.profile_id if normalized_profile is not None else None
-    fingerprint = fingerprint_workbook(source, analysis)
+    fingerprint = fingerprint_analysis(sha256_file(source), analysis)
     rack_observations, device_observations, observation_conflicts = _observations(analysis)
     rack_ids = {
         item.candidate.candidate_id: id_factory("RACK") for item in rack_observations
@@ -615,18 +574,15 @@ def import_workbook(
     source = normalize_path(workbook_path)
     factory = id_factory or default_id_factory
     normalized_profile = normalize_profile(profile) if profile is not None else None
-    analysis = (
-        _analyze_workbook_with_profile(source, normalized_profile)
-        if normalized_profile is not None
-        else analyze_workbook(source)
-    )
-    return _build_from_analysis(
-        source,
-        analysis,
-        project_id=factory("PRJ"),
-        profile=normalized_profile,
-        id_factory=factory,
-    )
+    with captured_workbook(source) as snapshot:
+        analysis = (
+            _analyze_workbook_with_profile(snapshot, normalized_profile)
+            if normalized_profile is not None else analyze_workbook(snapshot)
+        )
+        project = _build_from_analysis(
+            snapshot, analysis, project_id=factory("PRJ"), profile=normalized_profile, id_factory=factory,
+        )
+    return replace(project, source_workbook=str(source))
 
 
 def _entity_mappings(
@@ -685,16 +641,7 @@ def _unique_pairs(
     return matches
 
 
-def _rack_signature(rack: Rack) -> tuple[object, ...]:
-    return (
-        rack.height_u,
-        rack.direction,
-        len(rack.device_columns),
-        rack.right_axis_column is not None,
-    )
-
-
-def _candidate_rack_signature(rack: RackCandidate) -> tuple[object, ...]:
+def _rack_signature(rack: Rack | RackCandidate) -> tuple[object, ...]:
     return (
         rack.height_u,
         rack.direction,
@@ -743,7 +690,7 @@ def _assign_racks(
         _unique_pairs(
             {rack_id: _rack_signature(rack) for rack_id, rack in old_racks.items()},
             {
-                candidate_id: _candidate_rack_signature(item.candidate)
+                candidate_id: _rack_signature(item.candidate)
                 for candidate_id, item in new_by_id.items()
             },
             available_old,
@@ -757,14 +704,14 @@ def _assign_racks(
     for rack_id in available_old:
         old_groups[_rack_signature(old_racks[rack_id])].append(rack_id)
     for candidate_id in available_new:
-        new_groups[_candidate_rack_signature(new_by_id[candidate_id].candidate)].append(
+        new_groups[_rack_signature(new_by_id[candidate_id].candidate)].append(
             candidate_id
         )
     for signature, candidate_ids in new_groups.items():
         entity_ids = old_groups.get(signature, [])
         if entity_ids and (len(entity_ids) > 1 or len(candidate_ids) > 1):
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "ambiguous-rack-identity",
                     "Multiple racks share the remaining identity evidence; refusing to guess",
                     entity_ids=sorted(entity_ids),
@@ -873,7 +820,7 @@ def _assign_devices(
         if mapped is not None and mapped != device_id:
             entity_ids.append(mapped)
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "conflicting-device-identity-evidence",
                 "Matching display text lacks corroborating source or structural evidence; "
                 "refusing to reuse a device identity",
@@ -899,7 +846,7 @@ def _assign_devices(
         mapped = by_range.get((item.sheet_name, item.device.source_range))
         if mapped is not None and mapped not in available_old:
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "competing-device-identity",
                     "Device text and source-range evidence point to different identities",
                     entity_ids=[mapped],
@@ -950,7 +897,7 @@ def _assign_devices(
         entity_ids = old_groups.get(signature, [])
         if entity_ids and (len(entity_ids) > 1 or len(candidate_ids) > 1):
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "ambiguous-device-identity",
                     "Multiple devices share the remaining identity evidence; refusing to guess",
                     entity_ids=sorted(entity_ids),
@@ -958,7 +905,7 @@ def _assign_devices(
                     evidence=[f"signature={signature!r}"],
                 )
             )
-    return assignments, _dedupe_conflicts(conflicts)
+    return assignments, distinct_conflicts(conflicts)
 
 
 def _failed_rescan(
@@ -968,7 +915,7 @@ def _failed_rescan(
     return RescanResult(
         project=project,
         accepted=False,
-        conflicts=tuple(_dedupe_conflicts(conflicts)),
+        conflicts=tuple(distinct_conflicts(conflicts)),
     )
 
 
@@ -985,7 +932,7 @@ def _rescan_from_analysis(
         if profile is not None
         else analyze_workbook(snapshot_path)
     )
-    fingerprint = fingerprint_workbook(snapshot_path, analysis)
+    fingerprint = fingerprint_analysis(sha256_file(snapshot_path), analysis)
     rack_observations, device_observations, observation_conflicts = _observations(analysis)
     blocking = [
         item
@@ -1174,22 +1121,23 @@ def rescan_workbook(
     existing_errors = project_error_conflicts(project)
     if existing_errors:
         return _failed_rescan(project, existing_errors)
-    if project.source_workbook is not None:
-        expected = normalize_path(Path(project.source_workbook))
-        if source != expected and sha256_file(source) != project.workbook_fingerprint:
-            return _failed_rescan(
-                project,
-                [
-                    _conflict(
-                        "wrong-source-workbook",
-                        "Rescan refused because the workbook is not the bound project source",
-                        evidence=[f"expected={expected}", f"actual={source}"],
-                    )
-                ],
-            )
-    return _rescan_from_analysis(
-        source,
-        source,
-        project,
-        id_factory=id_factory or default_id_factory,
-    )
+    with captured_workbook(source) as snapshot:
+        if project.source_workbook is not None:
+            expected = normalize_path(Path(project.source_workbook))
+            if source != expected and sha256_file(snapshot) != project.workbook_fingerprint:
+                return _failed_rescan(
+                    project,
+                    [
+                        make_conflict(
+                            "wrong-source-workbook",
+                            "Rescan refused because the workbook is not the bound project source",
+                            evidence=[f"expected={expected}", f"actual={source}"],
+                        )
+                    ],
+                )
+        return _rescan_from_analysis(
+            snapshot,
+            source,
+            project,
+            id_factory=id_factory or default_id_factory,
+        )

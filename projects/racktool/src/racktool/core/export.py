@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import tempfile
 from collections import defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
+from operator import attrgetter
 from pathlib import Path
 from typing import Literal, cast
 from xml.etree import ElementTree
@@ -27,6 +27,7 @@ from racktool.core.workbook import scan_workbook
 from racktool.models.domain import Device, Placement, Rack
 from racktool.models.project import RackProject
 from racktool.models.workbook import SheetInfo
+from racktool.persistence.publication import publication_path, publish_staged
 
 _RACK_SHEET = "机柜图"
 _POSITION_SHEET = "设备位置表"
@@ -74,8 +75,6 @@ class _PositionRow:
     sheet_name: str
     source_range: str
     status: str
-    source_index: int
-    rack_index: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,16 +117,16 @@ def _device_fill(device: Device) -> PatternFill:
     return PatternFill("solid", fgColor=_DEVICE_FILLS[index % len(_DEVICE_FILLS)])
 
 
-def _normalise_destination(path: Path, project: RackProject) -> Path:
+def _normalise_destination(path: Path, project: RackProject, *, overwrite: bool) -> Path:
     candidate = path.expanduser()
     if not candidate.suffix:
         candidate = candidate.with_suffix(".xlsx")
     if candidate.suffix.casefold() != ".xlsx":
         raise ValueError("导出文件必须使用 .xlsx 扩展名。")
-    destination = candidate.resolve()
+    destination = publication_path(candidate, overwrite=overwrite)
     if project.source_workbook is not None:
         source = normalize_path(Path(project.source_workbook))
-        if destination == source:
+        if destination.resolve() == source:
             raise ValueError("导出文件不能覆盖当前源工作簿，请选择另一个文件名。")
     return destination
 
@@ -163,9 +162,8 @@ def _ordered_racks(project: RackProject) -> list[Rack]:
     )
 
 
-def _position_rows(project: RackProject) -> list[_PositionRow]:
+def _device_positions(project: RackProject) -> list[_PositionRow]:
     racks = {rack.rack_id: rack for rack in project.racks}
-    rack_order = {rack.rack_id: index for index, rack in enumerate(_ordered_racks(project))}
     placements = {placement.device_id: placement for placement in project.placements}
     mappings = {
         mapping.device_id: mapping
@@ -173,7 +171,7 @@ def _position_rows(project: RackProject) -> list[_PositionRow]:
         if mapping.mapping_kind == "device" and mapping.device_id is not None
     }
     rows: list[_PositionRow] = []
-    for source_index, device in enumerate(project.devices):
+    for device in project.devices:
         placement = placements.get(device.device_id)
         mapping = mappings.get(device.device_id)
         rack = racks.get(placement.rack_id) if placement is not None else None
@@ -205,22 +203,26 @@ def _position_rows(project: RackProject) -> list[_PositionRow]:
                 ),
                 source_range=mapping.source_range if mapping is not None else "",
                 status=status,
-                source_index=source_index,
-                rack_index=rack_order.get(placement.rack_id, 10**9)
-                if placement is not None
-                else 10**9,
             )
         )
-    rows.sort(
-        key=lambda row: (
-            row.rack_index,
-            (row.start_u if row.start_u is not None else 10**9)
-            if racks.get(row.rack_id) is not None and racks[row.rack_id].direction == "ascending"
-            else -(row.end_u if row.end_u is not None else -1),
-            row.source_index,
-        )
-    )
     return rows
+
+
+def _position_rows(
+    project: RackProject, ordered_racks: list[Rack] | None = None,
+) -> list[_PositionRow]:
+    if ordered_racks is None:
+        ordered_racks = _ordered_racks(project)
+    order = {rack.rack_id: (index, rack.direction) for index, rack in enumerate(ordered_racks)}
+
+    def visual_order(row: _PositionRow) -> tuple[int, int]:
+        rank, direction = order.get(row.rack_id, (10**9, None))
+        if row.start_u is None or row.end_u is None:
+            return 10**9, 10**9 if direction == "ascending" else 1
+        return rank, row.start_u if direction == "ascending" else -row.end_u
+
+    # Stable sorting preserves project device order for ties.
+    return sorted(_device_positions(project), key=visual_order)
 
 
 def _u_label(row: _PositionRow) -> str:
@@ -456,12 +458,13 @@ def _render_rack_devices(
 def _write_rack_sheet(
     workbook: Workbook,
     project: RackProject,
+    ordered_racks: list[Rack],
 ) -> tuple[tuple[str, str, Rack], ...]:
-    active_racks = [rack for rack in _ordered_racks(project) if rack.status == "active"]
     placements = _active_placements(project)
     groups: dict[str, list[Rack]] = {}
-    for rack in active_racks:
-        groups.setdefault(rack.source_sheet or "未命名工作表", []).append(rack)
+    for rack in ordered_racks:
+        if rack.status == "active":
+            groups.setdefault(rack.source_sheet or "未命名工作表", []).append(rack)
     bands_by_sheet = {
         sheet_name: _rack_bands(racks) for sheet_name, racks in groups.items()
     }
@@ -649,10 +652,8 @@ def _source_workbook(project: RackProject) -> tuple[Workbook, tuple[SheetInfo, .
                 )):
                     raise ValueError("原版面含未支持的 Excel 对象，不能保证保留；请使用标准导出。")
         rescanned = rescan_workbook(snapshot, project)
-        old_rows = sorted((replace(row, source_index=0, rack_index=0) for row in _position_rows(project)),
-                          key=lambda row: row.device_id)
-        new_rows = sorted((replace(row, source_index=0, rack_index=0) for row in _position_rows(rescanned.project)),
-                          key=lambda row: row.device_id)
+        old_rows = sorted(_device_positions(project), key=attrgetter("device_id"))
+        new_rows = sorted(_device_positions(rescanned.project), key=attrgetter("device_id"))
         if (not rescanned.accepted or new_rows != old_rows
                 or sorted(rescanned.project.racks, key=lambda rack: rack.rack_id)
                 != sorted(project.racks, key=lambda rack: rack.rack_id)):
@@ -679,8 +680,9 @@ def _build_workbook(
             workbook.properties.creator = "RackTool"
             workbook.properties.title = "RackTool 机柜图与设备位置表"
             workbook.properties.subject = "RackTool 标准导出"
-        rows = _position_rows(project)
-        rack_titles = _write_rack_sheet(workbook, project) if layout == "standard" else ()
+        ordered_racks = _ordered_racks(project)
+        rows = _position_rows(project, ordered_racks)
+        rack_titles = _write_rack_sheet(workbook, project, ordered_racks) if layout == "standard" else ()
         position_sheet = _write_position_sheet(workbook, project, rows)
         return workbook, _ExportManifest(rack_titles, tuple(rows), tuple(workbook.sheetnames),
                                          position_sheet, source_sheets, metadata, payload,
@@ -769,7 +771,7 @@ def export_project_workbook(
     errors = project_error_conflicts(project)
     if errors:
         raise ValueError("项目数据仍有未解决错误，请先核对分析结果并解决异常后再导出。")
-    destination = _normalise_destination(path, project)
+    destination = _normalise_destination(path, project, overwrite=overwrite)
     if destination.exists():
         if destination.is_dir():
             raise IsADirectoryError(destination)
@@ -793,10 +795,8 @@ def export_project_workbook(
         _validate_export(temp_path, manifest)
         if layout == "source" and sha256_file(Path(project.source_workbook or "")) != project.workbook_fingerprint:
             raise ValueError("源文件在导出期间变化，请重新扫描后再试。")
-        os.replace(temp_path, destination)
-    except Exception:
+        publish_staged(temp_path, destination, overwrite=overwrite)
+    finally:
         workbook.close()
-        if temp_path.exists():
-            temp_path.unlink()
-        raise
+        temp_path.unlink(missing_ok=True)
     return destination

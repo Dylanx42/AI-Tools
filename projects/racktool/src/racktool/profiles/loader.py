@@ -37,6 +37,8 @@ def _construct_unique_mapping(
     result: dict[Any, Any] = {}
     for key_node, value_node in node.value:
         key = loader.construct_object(key_node, deep=deep)
+        if not isinstance(key, str):
+            raise ProfileValidationError("Profile YAML mapping keys must be strings")
         if key in result:
             raise ProfileValidationError(f"Duplicate YAML key: {key}")
         result[key] = loader.construct_object(value_node, deep=deep)
@@ -49,21 +51,18 @@ _UniqueKeySafeLoader.add_constructor(
 )
 
 
-def _mapping(value: Any, path: str) -> dict[str, Any]:
+def _section(
+    value: Any, path: str, *, required: tuple[str, ...] = (), optional: tuple[str, ...] = (),
+) -> dict[str, Any]:
     if not isinstance(value, dict) or not all(isinstance(key, str) for key in value):
         raise ProfileValidationError(f"{path} must be a mapping with string keys")
-    return value
-
-
-def _check_keys(
-    value: dict[str, Any], *, allowed: set[str], required: set[str], path: str
-) -> None:
-    unknown = sorted(set(value) - allowed)
-    missing = sorted(required - set(value))
+    unknown = sorted(set(value).difference(required, optional))
+    missing = sorted(set(required) - value.keys())
     if unknown:
         raise ProfileValidationError(f"{path} has unknown fields: {', '.join(unknown)}")
     if missing:
         raise ProfileValidationError(f"{path} is missing fields: {', '.join(missing)}")
+    return value
 
 
 def _string(value: Any, path: str) -> str:
@@ -138,7 +137,7 @@ def _column(value: Any, path: str) -> int:
 
 
 def _range(value: Any, path: str) -> str:
-    text = _string(value, path).upper().replace("$", "")
+    text = _string(value, path).upper()
     try:
         min_col, min_row, max_col, max_row = range_boundaries(text)
     except ValueError as error:
@@ -147,7 +146,7 @@ def _range(value: Any, path: str) -> str:
         raise ProfileValidationError(f"{path} must be a bounded A1 range")
     if min_col > max_col or min_row > max_row:
         raise ProfileValidationError(f"{path} must not be inverted")
-    if max_col > _MAX_EXCEL_COLUMN or max_row > _MAX_EXCEL_ROW:
+    if min_row < 1 or max_col > _MAX_EXCEL_COLUMN or max_row > _MAX_EXCEL_ROW:
         raise ProfileValidationError(f"{path} exceeds XLSX worksheet limits")
     start = f"{get_column_letter(min_col)}{min_row}"
     end = f"{get_column_letter(max_col)}{max_row}"
@@ -164,33 +163,11 @@ def _string_list(value: Any, path: str) -> tuple[str, ...]:
 
 
 def validate_profile_data(raw: Any) -> LayoutProfile:
-    root = _mapping(raw, "profile")
-    _check_keys(
-        root,
-        allowed={
-            "schema_version",
-            "profile_id",
-            "name",
-            "match",
-            "rack",
-            "u_axis",
-            "device_area",
-            "text",
-        },
-        required={
-            "schema_version",
-            "profile_id",
-            "name",
-            "match",
-            "rack",
-            "u_axis",
-            "device_area",
-        },
-        path="profile",
-    )
+    root = _section(raw, "profile", required=("schema_version", "profile_id", "name", "match",
+                                              "rack", "u_axis", "device_area"), optional=("text",))
 
     schema_version = root["schema_version"]
-    if isinstance(schema_version, bool) or schema_version != 1:
+    if type(schema_version) is not int or schema_version != 1:
         raise ProfileValidationError("profile.schema_version must be the integer 1")
     profile_id = _string(root["profile_id"], "profile.profile_id")
     if _PROFILE_ID.fullmatch(profile_id) is None:
@@ -198,19 +175,10 @@ def validate_profile_data(raw: Any) -> LayoutProfile:
             "profile.profile_id must use lowercase ASCII words separated by hyphens"
         )
 
-    match_raw = _mapping(root["match"], "profile.match")
-    _check_keys(
-        match_raw,
-        allowed={
-            "sheet_name_regex",
-            "min_confidence",
-            "review_confidence",
-            "allow_multiple_sheets",
-            "require_issue_free",
-        },
-        required=set(),
-        path="profile.match",
-    )
+    match_raw = _section(root["match"], "profile.match", optional=(
+        "sheet_name_regex", "min_confidence", "review_confidence", "allow_multiple_sheets",
+        "require_issue_free",
+    ))
     sheet_name_regex = match_raw.get("sheet_name_regex")
     if sheet_name_regex is not None:
         sheet_name_regex = _string(sheet_name_regex, "profile.match.sheet_name_regex")
@@ -232,27 +200,9 @@ def validate_profile_data(raw: Any) -> LayoutProfile:
             "profile.match.review_confidence must be in [0, min_confidence)"
         )
 
-    rack_raw = _mapping(root["rack"], "profile.rack")
-    _check_keys(
-        rack_raw,
-        allowed={"title", "height"},
-        required={"title", "height"},
-        path="profile.rack",
-    )
-    title_raw = _mapping(rack_raw["title"], "profile.rack.title")
-    height_raw = _mapping(rack_raw["height"], "profile.rack.height")
-    _check_keys(
-        title_raw,
-        allowed={"mode", "range"},
-        required={"mode"},
-        path="profile.rack.title",
-    )
-    _check_keys(
-        height_raw,
-        allowed={"mode"},
-        required={"mode"},
-        path="profile.rack.height",
-    )
+    rack_raw = _section(root["rack"], "profile.rack", required=("title", "height"))
+    title_raw = _section(rack_raw["title"], "profile.rack.title", required=("mode",), optional=("range",))
+    height_raw = _section(rack_raw["height"], "profile.rack.height", required=("mode",))
 
     title_mode = _enum(
         title_raw["mode"],
@@ -271,22 +221,10 @@ def validate_profile_data(raw: Any) -> LayoutProfile:
             "profile.rack.title.range is only valid for fixed_range"
         )
 
-    axis_raw = _mapping(root["u_axis"], "profile.u_axis")
-    _check_keys(
-        axis_raw,
-        allowed={
-            "direction",
-            "pairing",
-            "allowed_heights",
-            "left_column",
-            "right_column",
-            "start_row",
-            "end_row",
-            "max_missing_rows",
-        },
-        required=set(),
-        path="profile.u_axis",
-    )
+    axis_raw = _section(root["u_axis"], "profile.u_axis", optional=(
+        "direction", "pairing", "allowed_heights", "left_column", "right_column",
+        "start_row", "end_row", "max_missing_rows",
+    ))
     direction = _enum(
         axis_raw.get("direction", "any"),
         {"ascending", "descending", "any"},
@@ -317,6 +255,8 @@ def validate_profile_data(raw: Any) -> LayoutProfile:
         if "end_row" in axis_raw
         else None
     )
+    if end_row is not None and end_row > _MAX_EXCEL_ROW:
+        raise ProfileValidationError("profile.u_axis.end_row exceeds XLSX worksheet limits")
     max_missing_rows = _non_negative_integer(
         axis_raw.get("max_missing_rows", 1),
         "profile.u_axis.max_missing_rows",
@@ -339,13 +279,7 @@ def validate_profile_data(raw: Any) -> LayoutProfile:
     if left_column is not None and right_column is not None and right_column <= left_column:
         raise ProfileValidationError("profile.u_axis.right_column must be right of left_column")
 
-    device_raw = _mapping(root["device_area"], "profile.device_area")
-    _check_keys(
-        device_raw,
-        allowed={"mode", "range"},
-        required={"mode"},
-        path="profile.device_area",
-    )
+    device_raw = _section(root["device_area"], "profile.device_area", required=("mode",), optional=("range",))
     device_mode = _enum(
         device_raw["mode"],
         {"between_u_axes", "between_or_edge", "fixed_range"},
@@ -428,13 +362,7 @@ def validate_profile_data(raw: Any) -> LayoutProfile:
                 "profile.device_area.range must stay between paired U axes"
             )
 
-    text_raw = _mapping(root.get("text", {}), "profile.text")
-    _check_keys(
-        text_raw,
-        allowed={"ignore_exact"},
-        required=set(),
-        path="profile.text",
-    )
+    text_raw = _section(root.get("text", {}), "profile.text", optional=("ignore_exact",))
 
     return LayoutProfile(
         schema_version=1,

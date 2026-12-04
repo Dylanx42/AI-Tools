@@ -616,21 +616,22 @@ class GuiSession:
         start_u: int,
         end_u: int,
     ) -> WritePlan:
-        candidate = MoveRequest(
+        plan, _ = self._plan_staged_move(device_id, rack_id, start_u, end_u)
+        return plan
+
+    def _plan_staged_move(
+        self, device_id: str, rack_id: str, start_u: int, end_u: int,
+    ) -> tuple[WritePlan, list[MoveRequest]]:
+        moves = [item for item in self.pending_moves if item.device_id != device_id]
+        moves.append(MoveRequest(
             device_id=device_id,
             rack_id=rack_id,
             start_u=min(start_u, end_u),
             end_u=max(start_u, end_u),
-        )
-        moves = [item for item in self.pending_moves if item.device_id != device_id]
-        moves.append(candidate)
-        plan = plan_device_moves(
-            self.project,
-            moves,
-            workbook_path=self.workbook_path,
-        )
+        ))
+        plan = plan_device_moves(self.project, moves, workbook_path=self.workbook_path)
         self.last_plan = plan
-        return plan
+        return plan, moves
 
     def stage_move(
         self,
@@ -639,23 +640,14 @@ class GuiSession:
         start_u: int,
         end_u: int,
     ) -> WritePlan:
-        plan = self.preview_staged_move(device_id, rack_id, start_u, end_u)
+        plan, moves = self._plan_staged_move(device_id, rack_id, start_u, end_u)
         if plan.conflicts:
             self.status_message = plan.conflicts[0].message
-            self.history.append(self.status_message)
-            return plan
-
-        replacement = MoveRequest(
-            device_id=device_id,
-            rack_id=rack_id,
-            start_u=min(start_u, end_u),
-            end_u=max(start_u, end_u),
-        )
-        self.pending_moves = [item for item in self.pending_moves if item.device_id != device_id]
-        if any(action.device_id == device_id for action in plan.actions):
-            self.pending_moves.append(replacement)
-            self.status_message = f"已加入待同步（共 {len(self.pending_moves)} 项）"
+        elif any(action.device_id == device_id for action in plan.actions):
+            self.pending_moves = moves
+            self.status_message = f"已加入待同步（共 {len(moves)} 项）"
         else:
+            self.pending_moves = moves[:-1]  # Drop this device's no-op replacement.
             self.status_message = "目标位置未变化，未加入待同步"
         self.history.append(self.status_message)
         return plan
@@ -716,22 +708,8 @@ class GuiSession:
                 errors=tuple(item.message for item in plan.conflicts),
             )
         else:
-            result = commit_write_plan(
-                self.workbook_path,
-                self.database_path,
-                plan,
-            )
-        self.last_result = result
-        if result.status == "applied" and result.project is not None:
-            self.project = result.project
-            self.workbook_info = None
-            self.pending_moves.clear()
-            self.last_plan = None
-            self.status_message = result.message
-        else:
-            self.status_message = result.message or "写回被拒绝"
-        self.history.append(self.status_message)
-        return result
+            result = commit_write_plan(self.workbook_path, self.database_path, plan)
+        return self._record_write_result(result)
 
     def plan_move(self, device_id: str, rack_id: str, start_u: int, end_u: int) -> WritePlan:
         plan = plan_device_move(
@@ -758,6 +736,9 @@ class GuiSession:
             self.database_path,
             self.last_plan,
         )
+        return self._record_write_result(result)
+
+    def _record_write_result(self, result: WriteResult) -> WriteResult:
         self.last_result = result
         if result.status == "applied" and result.project is not None:
             self.project = result.project

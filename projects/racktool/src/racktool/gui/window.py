@@ -11,6 +11,7 @@ from racktool.gui.presentation import (
     friendly_status,
 )
 from racktool.gui.session import GuiSession
+from racktool.models.project import IdentityConflict
 
 
 def _require_qt() -> tuple[Any, Any, Any]:
@@ -998,6 +999,18 @@ class CockpitWindow:
             item = self.rack_list.item(index)
             item.setSizeHint(self._rack_item_size(item.text()))
 
+    def _set_table_row(
+        self, table: Any, row_index: int, values: list[str], first_column_data: str,
+    ) -> None:
+        for column, value in enumerate(values):
+            item = self.QtWidgets.QTableWidgetItem(value)
+            item.setTextAlignment(
+                self.QtCore.Qt.AlignmentFlag.AlignTop | self.QtCore.Qt.AlignmentFlag.AlignLeft
+            )
+            if column == 0:
+                item.setData(self.QtCore.Qt.ItemDataRole.UserRole, first_column_data)
+            table.setItem(row_index, column, item)
+
     def _refresh_device_table(self) -> None:
         if self.session is None:
             self.device_table.setRowCount(0)
@@ -1029,17 +1042,7 @@ class CockpitWindow:
                 "—" if row["height_u"] is None else f"{row['height_u']}U",
                 friendly_status(str(row["status"])),
             ]
-            for column, value in enumerate(values):
-                item = self.QtWidgets.QTableWidgetItem(value)
-                item.setTextAlignment(
-                    self.QtCore.Qt.AlignmentFlag.AlignTop | self.QtCore.Qt.AlignmentFlag.AlignLeft
-                )
-                if column == 0:
-                    item.setData(
-                        self.QtCore.Qt.ItemDataRole.UserRole,
-                        str(row["device_id"]),
-                    )
-                self.device_table.setItem(row_index, column, item)
+            self._set_table_row(self.device_table, row_index, values, str(row["device_id"]))
             if row["device_id"] == self._selected_device:
                 selected_row = row_index
         self.device_table.blockSignals(False)
@@ -1062,17 +1065,7 @@ class CockpitWindow:
                 str(row["location"]),
                 str(row["guidance"]),
             ]
-            for column, value in enumerate(values):
-                item = self.QtWidgets.QTableWidgetItem(value)
-                item.setTextAlignment(
-                    self.QtCore.Qt.AlignmentFlag.AlignTop | self.QtCore.Qt.AlignmentFlag.AlignLeft
-                )
-                if column == 0:
-                    item.setData(
-                        self.QtCore.Qt.ItemDataRole.UserRole,
-                        str(row["technical_detail"]),
-                    )
-                self.exception_table.setItem(row_index, column, item)
+            self._set_table_row(self.exception_table, row_index, values, str(row["technical_detail"]))
         self.exception_table.resizeRowsToContents()
         if rows:
             self.exception_table.selectRow(0)
@@ -1105,17 +1098,7 @@ class CockpitWindow:
                 f"{row['source_rack_name']}  {source_u}",
                 f"{row['target_rack_name']}  {target_u}",
             ]
-            for column, value in enumerate(values):
-                item = self.QtWidgets.QTableWidgetItem(value)
-                item.setTextAlignment(
-                    self.QtCore.Qt.AlignmentFlag.AlignTop | self.QtCore.Qt.AlignmentFlag.AlignLeft
-                )
-                if column == 0:
-                    item.setData(
-                        self.QtCore.Qt.ItemDataRole.UserRole,
-                        str(row["device_id"]),
-                    )
-                self.pending_table.setItem(row_index, column, item)
+            self._set_table_row(self.pending_table, row_index, values, str(row["device_id"]))
             remove = self.QtWidgets.QPushButton("移除")
             remove.setObjectName("dangerLink")
             remove.clicked.connect(
@@ -1386,21 +1369,11 @@ class CockpitWindow:
             self._set_preview_state("neutral", "等待选择位置", "请选择设备和目标位置。")
             self.drawer_add_button.setEnabled(False)
             return
-        rack_id, start_u, end_u = values
+        _, start_u, end_u = values
         self.target_range_label.setText(f"目标范围：U{start_u}–U{end_u}")
-        plan = self.session.preview_staged_move(
-            self._selected_device,
-            rack_id,
-            start_u,
-            end_u,
-        )
+        plan = self.session.preview_staged_move(self._selected_device, *values)
         if plan.conflicts:
-            conflict = plan.conflicts[0]
-            self._set_preview_state(
-                "error",
-                "发现冲突",
-                friendly_conflict_text(conflict.code, conflict.message, conflict.severity),
-            )
+            self._show_move_conflict(plan.conflicts[0])
             self.drawer_add_button.setEnabled(False)
         elif not any(action.device_id == self._selected_device for action in plan.actions):
             self._set_preview_state("neutral", "当前位置", "设备已经位于这个位置，无需更改。")
@@ -1427,24 +1400,20 @@ class CockpitWindow:
         self.preview_title.setText(title)
         self.preview_message.setText(message)
 
+    def _show_move_conflict(self, conflict: IdentityConflict) -> None:
+        self._set_preview_state(
+            "error",
+            "发现冲突",
+            friendly_conflict_text(conflict.code, conflict.message, conflict.severity),
+        )
+
     def _stage_drawer_move(self) -> None:
         values = self._target_values()
         if self.session is None or self._selected_device is None or values is None:
             return
-        rack_id, start_u, end_u = values
-        plan = self.session.stage_move(
-            self._selected_device,
-            rack_id,
-            start_u,
-            end_u,
-        )
+        plan = self.session.stage_move(self._selected_device, *values)
         if plan.conflicts:
-            conflict = plan.conflicts[0]
-            self._set_preview_state(
-                "error",
-                "发现冲突",
-                friendly_conflict_text(conflict.code, conflict.message, conflict.severity),
-            )
+            self._show_move_conflict(plan.conflicts[0])
             return
         self.move_drawer.hide()
         self._refresh_all()

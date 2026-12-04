@@ -106,8 +106,12 @@ class PositionTableChange:
     start_u: int
     end_u: int
     display_text: str
-    before: list[Any]
-    after: list[Any]
+    before: list[object]
+    after: list[object]
+
+    @property
+    def renamed(self) -> bool:
+        return self.display_text != self.before[0]
 
     def to_dict(self) -> dict[str, Any]:
         return {"device_id": self.device_id, "rack_id": self.rack_id,
@@ -143,7 +147,8 @@ def _requests(changes: tuple[PositionTableChange, ...]) -> list[Any]:
     from racktool.core.sync import EditRequest
 
     return [EditRequest(change.device_id, change.rack_id, change.start_u,
-                        change.end_u, change.display_text) for change in changes]
+                        change.end_u, change.display_text if change.renamed else None)
+            for change in changes]
 
 
 def _draft_candidate(project: RackProject, changes: tuple[PositionTableChange, ...]) -> RackProject:
@@ -152,8 +157,9 @@ def _draft_candidate(project: RackProject, changes: tuple[PositionTableChange, .
     _validate_draft(project)
     by_id = {change.device_id: change for change in changes}
     racks = {rack.rack_id: rack for rack in project.racks}
-    devices = [replace(device, display_text=by_id[device.device_id].display_text)
-               if device.device_id in by_id else device for device in project.devices]
+    renamed = {change.device_id: change.display_text for change in changes if change.renamed}
+    devices = [replace(device, display_text=renamed[device.device_id])
+               if device.device_id in renamed else device for device in project.devices]
     placements = [replace(placement, rack_id=by_id[placement.device_id].rack_id,
                           start_u=by_id[placement.device_id].start_u,
                           end_u=by_id[placement.device_id].end_u)

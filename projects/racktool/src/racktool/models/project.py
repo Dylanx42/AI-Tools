@@ -1,16 +1,18 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from racktool.models.domain import Device, Placement, Rack
+from racktool.models.record import Record
 
 MappingKind = Literal["rack_title", "device"]
 ConflictSeverity = Literal["warning", "error"]
 
 
 @dataclass(frozen=True, slots=True)
-class SourceMapping:
+class SourceMapping(Record):
     mapping_id: str
     workbook_fingerprint: str
     sheet_name: str
@@ -21,12 +23,9 @@ class SourceMapping:
     style_signature: str | None = None
     confidence: float | None = None
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class IdentityConflict:
+class IdentityConflict(Record):
     code: str
     severity: ConflictSeverity
     message: str
@@ -34,12 +33,46 @@ class IdentityConflict:
     candidate_refs: list[str] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+
+def make_conflict(
+    code: str,
+    message: str,
+    *,
+    severity: ConflictSeverity = "error",
+    entity_ids: list[str] | None = None,
+    candidate_refs: list[str] | None = None,
+    evidence: list[str] | None = None,
+) -> IdentityConflict:
+    return IdentityConflict(
+        code=code,
+        severity=severity,
+        message=message,
+        entity_ids=entity_ids or [],
+        candidate_refs=candidate_refs or [],
+        evidence=evidence or [],
+    )
+
+
+def distinct_conflicts(items: Iterable[IdentityConflict]) -> list[IdentityConflict]:
+    seen: set[tuple[object, ...]] = set()
+    result: list[IdentityConflict] = []
+    for item in items:
+        key = (
+            item.code,
+            item.severity,
+            item.message,
+            tuple(item.entity_ids),
+            tuple(item.candidate_refs),
+            tuple(item.evidence),
+        )
+        if key not in seen:
+            seen.add(key)
+            result.append(item)
+    return result
 
 
 @dataclass(frozen=True, slots=True)
-class RackProject:
+class RackProject(Record):
     project_id: str
     source_workbook: str | None
     workbook_fingerprint: str | None
@@ -52,12 +85,9 @@ class RackProject:
     conflicts: list[IdentityConflict] = field(default_factory=list)
     metadata: dict[str, Any] = field(default_factory=dict)
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class RescanResult:
+class RescanResult(Record):
     project: RackProject
     accepted: bool = True
     conflicts: tuple[IdentityConflict, ...] = ()
@@ -67,8 +97,3 @@ class RescanResult:
     updated_device_ids: tuple[str, ...] = ()
     unchanged_device_ids: tuple[str, ...] = ()
     missing_device_ids: tuple[str, ...] = ()
-
-    def to_dict(self) -> dict[str, Any]:
-        payload = asdict(self)
-        payload["project"] = self.project.to_dict()
-        return payload

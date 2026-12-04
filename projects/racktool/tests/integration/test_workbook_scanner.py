@@ -226,3 +226,81 @@ def test_scanner_normalizes_malformed_ooxml_xml(tmp_path: Path) -> None:
         scan_workbook(path)
 
     assert path.read_bytes() == source_bytes
+
+
+def test_sparse_scan_preserves_cells_order_and_does_not_materialize_gaps() -> None:
+    from racktool.core.workbook import _scan_sheet
+
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet["BZ90"].fill = PatternFill("solid", fgColor="00FF00")
+    sheet["B8"] = "device"
+    sheet.merge_cells("B8:B9")
+    sheet["A4"] = 7
+    initial = set(sheet._cells)
+    report = _scan_sheet(sheet, 0)
+    assert report.reported_dimension == "A1:BZ90"
+    assert report.used_range == "A4:B8"
+    assert [cell.coordinate for cell in report.cells] == ["A4", "B8", "BZ90"]
+    assert set(sheet._cells) == initial
+    assert report.cells[0].style_signature == report.cells[1].style_signature
+    assert report.cells[2].style_signature != report.cells[1].style_signature
+
+
+def test_out_of_range_u_label_does_not_abort_other_rack_analysis(tmp_path: Path) -> None:
+    from racktool.core import analyze_workbook
+
+    path = tmp_path / "labels.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    assert sheet is not None
+    sheet.merge_cells("A1:B1")
+    sheet["A1"] = "A01"
+    for unit in range(1, 5):
+        sheet.cell(unit + 1, 1, unit)
+    sheet["B2"] = "router"
+    sheet["D1"] = "8" * 5000 + "U"
+    workbook.save(path)
+    result = analyze_workbook(path).sheets[0]
+    assert [rack.rack_name for rack in result.racks] == ["A01"]
+    assert [device.display_text for device in result.devices] == ["router"]
+
+
+def test_read_normalization_only_repairs_standard_spreadsheet_fills() -> None:
+    from racktool.core.ooxml import _normalize_empty_fills
+
+    main = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    xml = (f'<styleSheet xmlns="{main}" xmlns:x="urn:custom">'
+           '<x:fills><x:fill/></x:fills><fills><fill/></fills></styleSheet>')
+    result = _normalize_empty_fills(xml.encode())
+    assert result is not None
+    tree = ElementTree.fromstring(result)
+    assert tree.find(f"{{{main}}}fills/{{{main}}}fill/{{{main}}}patternFill") is not None
+    custom = tree.find("{urn:custom}fills/{urn:custom}fill")
+    assert custom is not None and len(custom) == 0
+
+
+def test_reader_refuses_ambiguous_duplicate_worksheet_parts(tmp_path: Path) -> None:
+    path = tmp_path / "duplicate.xlsx"
+    _make_synthetic_workbook(path)
+    with ZipFile(path, "a") as archive, pytest.warns(UserWarning, match="Duplicate name"):
+        archive.writestr("xl/worksheets/sheet1.xml", archive.read("xl/worksheets/sheet1.xml"))
+    original = path.read_bytes()
+    with pytest.raises(ValueError, match="Invalid XLSX workbook"):
+        scan_workbook(path)
+    assert path.read_bytes() == original
+
+
+def test_unsupported_input_is_rejected_before_snapshot(tmp_path: Path, monkeypatch) -> None:
+    from racktool.core import import_workbook
+    from racktool.core import workbook as reader
+
+    def unexpected_copy(*args):
+        pytest.fail("unsupported input reached the copy stage")
+
+    monkeypatch.setattr(reader.shutil, "copyfile", unexpected_copy)
+    path = tmp_path / "not-a-workbook.csv"
+    path.write_text("example", encoding="utf-8")
+    with pytest.raises(ValueError, match="only .xlsx"):
+        import_workbook(path)

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any
+
+from racktool.models.record import Record
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,9 +30,6 @@ class SheetInfo:
 
 
 @dataclass(frozen=True, slots=True)
-class WorkbookInfo:
+class WorkbookInfo(Record):
     format: str
     sheets: list[SheetInfo]
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)

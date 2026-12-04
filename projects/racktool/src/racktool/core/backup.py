@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import os
 import shutil
+import stat
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,34 +15,77 @@ from racktool.core.storage import (
     transaction_backup_directory,
     workbook_backup_directory,
 )
+from racktool.persistence.publication import publish_staged
 
 
-def create_backup(
-    source: Path,
-    *,
-    kind: Literal["recovery", "transaction"] = "recovery",
-) -> Path:
+def rotate_recovery_backups(source: Path) -> None:
+    try:
+        prune_workbook_backups(source)
+    except OSError:
+        pass  # Managed-storage cleanup will retry.
+
+
+def copy_backup_to(source: Path, directory: Path, *, verify: bool = False) -> Path:
     source_path = normalize_path(source)
     if not source_path.is_file():
         raise FileNotFoundError(source_path)
-    directory = (
-        workbook_backup_directory(source_path)
-        if kind == "recovery"
-        else transaction_backup_directory(source_path)
-    )
     directory.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     backup_path = directory / (
         f"{source_path.name}.bak-{stamp}-{unique_suffix()}"
     )
-    shutil.copy2(source_path, backup_path)
-    backup_path.touch()
-    if kind == "recovery":
-        try:
-            prune_workbook_backups(source_path)
-        except OSError:
-            pass
+    try:
+        shutil.copy2(source_path, backup_path)
+        backup_path.touch()
+        if verify and sha256_file(backup_path) != sha256_file(source_path):
+            raise OSError(f"Backup verification failed for {source_path}")
+    except OSError:
+        backup_path.unlink(missing_ok=True)
+        raise
     return backup_path
+
+
+def create_backup(source: Path, *, kind: Literal["recovery", "transaction"] = "recovery") -> Path:
+    directory = (
+        workbook_backup_directory(source) if kind == "recovery" else transaction_backup_directory(source)
+    )
+    backup_path = copy_backup_to(source, directory)
+    if kind == "recovery":
+        rotate_recovery_backups(source)
+    return backup_path
+
+
+def publish_recovery_backup(staged: Path, recovery_directory: Path) -> None:
+    # Hand off a separate directory entry. The original remains available for
+    # rollback even if publication fails after consuming its input.
+    candidate = staged.parent / "publish.tmp"
+    try:
+        os.link(staged, candidate)
+    except OSError:
+        shutil.copy2(staged, candidate)
+        if sha256_file(candidate) != sha256_file(staged):
+            raise OSError("Recovery backup publication copy failed verification")
+    destination = recovery_directory / staged.name
+    prepared = candidate.stat()
+    try:
+        publish_staged(candidate, destination)
+    except OSError:
+        # A rename can have taken effect before a filesystem reports an I/O
+        # error. Once visible, retention can already have rotated the history.
+        try:
+            visible = destination.lstat()
+            if prepared.st_ino and visible.st_ino:
+                published_here = os.path.samestat(prepared, visible)
+            else:
+                published_here = not candidate.exists()
+            committed = (
+                published_here and stat.S_ISREG(visible.st_mode)
+                and sha256_file(destination) == sha256_file(staged)
+            )
+        except OSError:
+            committed = False
+        if not committed:
+            raise
 
 
 def create_temp_copy(source: Path) -> Path:

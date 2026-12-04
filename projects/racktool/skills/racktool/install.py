@@ -6,7 +6,18 @@ import argparse
 import importlib.util
 import shutil
 import sys
+import tempfile
 from pathlib import Path
+from types import ModuleType
+
+
+def _load_module(path: Path) -> ModuleType:
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    if spec is None or spec.loader is None:
+        raise ValueError(f"缺少安装组件 {path.name}，请重新解压完整包。")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def main() -> int:
@@ -26,18 +37,24 @@ def main() -> int:
     resolved_destination = destination.resolve()
     if resolved_destination == source or source in resolved_destination.parents:
         parser.error("安装目标不能位于待安装包内部。")
-    spec = importlib.util.spec_from_file_location("bundle_runner", source / "scripts" / "run.py")
-    if spec is None or spec.loader is None:
-        parser.error("缺少运行入口，请重新解压完整包。")
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
     try:
+        runner = _load_module(source / "scripts" / "run.py")
         runner.verify()
+        publication = _load_module(source / "core/src/racktool/persistence/publication.py")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix=".racktool-install-", dir=destination.parent) as directory:
+            staged = Path(directory) / "payload"
+            shutil.copytree(source, staged, ignore=shutil.ignore_patterns(
+                "__pycache__", "*.pyc", ".DS_Store", "Thumbs.db", "desktop.ini",
+            ))
+            # Run the same bundle verifier against the copied bytes before publishing.
+            runner.ROOT = staged  # type: ignore[attr-defined]  # Loaded from scripts/run.py.
+            runner.verify()
+            publication.publish_staged(staged, destination)
+    except FileExistsError:
+        parser.error("目标已存在，已保留原安装；请指定新目录。")
     except (OSError, ValueError) as error:
         parser.error(str(error))
-    shutil.copytree(source, destination, ignore=shutil.ignore_patterns(
-        "__pycache__", "*.pyc", ".DS_Store", "Thumbs.db", "desktop.ini",
-    ))
     print(f"Skill installed: {destination}")
     print("刷新/重启 Agent，要求它运行 scripts/run.py --verify 和 --bundle-info 后再开始验收。")
     return 0

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from typing import Any, Literal
+
+from racktool.models.record import Record
 
 MatchStatus = Literal["matched", "review_required", "rejected"]
 SelectionStatus = Literal["matched", "review_required", "ambiguous", "unmatched"]
@@ -64,7 +66,7 @@ class TextRule:
 
 
 @dataclass(frozen=True, slots=True)
-class LayoutProfile:
+class LayoutProfile(Record):
     schema_version: int
     profile_id: str
     name: str
@@ -74,12 +76,9 @@ class LayoutProfile:
     device_area: DeviceAreaRule
     text: TextRule = field(default_factory=TextRule)
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class ProfileMatchResult:
+class ProfileMatchResult(Record):
     profile_id: str
     sheet_name: str
     score: float
@@ -87,12 +86,9 @@ class ProfileMatchResult:
     reasons: tuple[str, ...] = ()
     mismatches: tuple[str, ...] = ()
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class ProfileSelection:
+class ProfileSelection(Record):
     status: SelectionStatus
     selected_profile_id: str | None
     selected_sheet_name: str | None
@@ -100,23 +96,17 @@ class ProfileSelection:
     matches: tuple[ProfileMatchResult, ...]
     message: str
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class WorkbookFingerprint:
+class WorkbookFingerprint(Record):
     schema_version: int
     workbook_sha256: str
     layout_sha256: str
     features: dict[str, Any]
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class ProfileApplication:
+class ProfileApplication(Record):
     status: ApplicationStatus
     profile_id: str
     dry_run: bool
@@ -126,6 +116,3 @@ class ProfileApplication:
     ignored_device_candidate_ids: tuple[str, ...]
     analysis: dict[str, Any] | None
     message: str
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)

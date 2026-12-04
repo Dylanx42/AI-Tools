@@ -1,26 +1,25 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from typing import Any, Literal
+from dataclasses import dataclass, field
+from typing import Literal
+
+from racktool.models.record import Record
 
 AxisDirection = Literal["ascending", "descending"]
 IssueSeverity = Literal["info", "warning", "error"]
 
 
 @dataclass(frozen=True, slots=True)
-class AnalysisIssue:
+class AnalysisIssue(Record):
     code: str
     severity: IssueSeverity
     message: str
     candidate_ids: list[str] = field(default_factory=list)
     source_ranges: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class UAxisCandidate:
+class UAxisCandidate(Record):
     sheet_name: str
     column_index: int
     column_letter: str
@@ -33,12 +32,9 @@ class UAxisCandidate:
     confidence: float
     evidence: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class RackCandidate:
+class RackCandidate(Record):
     candidate_id: str
     sheet_name: str
     rack_name: str
@@ -54,12 +50,9 @@ class RackCandidate:
     confidence: float
     evidence: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class DeviceCandidate:
+class DeviceCandidate(Record):
     candidate_id: str
     sheet_name: str
     display_text: str
@@ -69,12 +62,9 @@ class DeviceCandidate:
     confidence: float
     evidence: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class PlacementCandidate:
+class PlacementCandidate(Record):
     candidate_id: str
     device_candidate_id: str
     rack_candidate_id: str
@@ -83,9 +73,6 @@ class PlacementCandidate:
     height_u: int
     confidence: float
     evidence: list[str] = field(default_factory=list)
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,11 +84,17 @@ class SheetAnalysis:
     placements: list[PlacementCandidate] = field(default_factory=list)
     issues: list[AnalysisIssue] = field(default_factory=list)
 
+    @property
+    def axis_pairing(self) -> str:
+        paired = sum(rack.right_axis_column is not None for rack in self.racks)
+        if 0 < paired < len(self.racks):
+            return "mixed"
+        if paired:
+            return "paired"
+        return "single_axis_edge" if self.racks else "none"
+
 
 @dataclass(frozen=True, slots=True)
-class WorkbookAnalysis:
+class WorkbookAnalysis(Record):
     format: str
     sheets: list[SheetAnalysis]
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)

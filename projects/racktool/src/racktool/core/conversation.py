@@ -216,8 +216,14 @@ def apply_conversation_edit(database: Path, plan_path: Path, token: str, *, comm
         else:
             persisted = _draft_apply(database, change)
             backup = None
+        created_device_ids = None
         if persisted is None:
             warnings.append("编辑已提交；Core 未返回项目快照，请重新查询，勿重复提交。")
+        else:
+            previous_ids = {device.device_id for device in project.devices}
+            created_device_ids = [
+                device.device_id for device in persisted.devices if device.device_id not in previous_ids
+            ]
         # The Core has committed and verified the business state. Bookkeeping
         # failures must not turn that success into a rejected edit or invite retry.
         try:
@@ -235,8 +241,7 @@ def apply_conversation_edit(database: Path, plan_path: Path, token: str, *, comm
                 "database_sha256": reported_hash(database), "source_sha256": (
                     reported_hash(Path(project.source_workbook)) if project.source_workbook else None),
                 "backup_path": backup, "summary": payload["summary"], "warnings": warnings,
-                "created_device_ids": [item.device_id for item in persisted.devices
-                                       if item.device_id not in {device.device_id for device in project.devices}] if persisted is not None else None,
+                "created_device_ids": created_device_ids,
                 "next": "conversation query DATABASE --request QUERY.json; export DATABASE OUTPUT.xlsx"}
     finally:
         try:

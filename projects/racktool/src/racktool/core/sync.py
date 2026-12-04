@@ -3,13 +3,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from copy import copy
 from dataclasses import asdict, dataclass, field, replace
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Literal
 from zipfile import BadZipFile, ZipFile
 
+from openpyxl.formula.tokenizer import Tokenizer, TokenizerError
 from openpyxl.utils import get_column_letter
 from openpyxl.utils.cell import range_boundaries
 from openpyxl.workbook import Workbook as OpenpyxlWorkbook
@@ -23,14 +25,21 @@ from racktool.core.project import (
 )
 from racktool.core.text import validate_excel_text
 from racktool.models.domain import Device, Placement, Rack
-from racktool.models.project import IdentityConflict, RackProject, SourceMapping
+from racktool.models.project import (
+    IdentityConflict,
+    RackProject,
+    SourceMapping,
+    distinct_conflicts,
+    make_conflict,
+)
+from racktool.models.record import Record
 from racktool.profiles.storage import load_stored_profile
 
 WriteStatus = Literal["applied", "rejected", "failed"]
 
 
 @dataclass(frozen=True, slots=True)
-class WriteAction:
+class WriteAction(Record):
     device_id: str
     rack_id: str
     sheet_name: str
@@ -42,9 +51,6 @@ class WriteAction:
     operation: Literal["move", "add", "rename", "edit"] = "move"
     expected_text: str | None = None
     source_sheet_name: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,25 +108,15 @@ class WriteResult:
         return payload
 
 
-def _conflict(
-    code: str,
-    message: str,
-    *,
-    entity_ids: list[str] | None = None,
-    evidence: list[str] | None = None,
-) -> IdentityConflict:
-    return IdentityConflict(
-        code=code,
-        severity="error",
-        message=message,
-        entity_ids=entity_ids or [],
-        evidence=evidence or [],
-    )
-
-
 def _project_revision(project: RackProject) -> str:
     payload = json.dumps(project.to_dict(), ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _plan_source(project: RackProject, workbook_path: Path | None) -> Path | None:
+    if workbook_path is not None:
+        return normalize_path(workbook_path)
+    return normalize_path(Path(project.source_workbook)) if project.source_workbook else None
 
 
 def _plan(
@@ -166,6 +162,7 @@ def _occupied_units(
     project: RackProject,
     rack_id: str,
     exclude_device_id: str,
+    target: range,
 ) -> set[int]:
     occupied: set[int] = set()
     for placement in project.placements:
@@ -173,7 +170,8 @@ def _occupied_units(
             continue
         if placement.device_id == exclude_device_id:
             continue
-        occupied.update(_u_range(placement.start_u, placement.end_u))
+        span = _u_range(placement.start_u, placement.end_u)
+        occupied.update(range(max(target.start, span.start), min(target.stop, span.stop)))
     return occupied
 
 
@@ -233,39 +231,44 @@ def _defined_name_bounds(a1: str) -> tuple[int, int, int, int]:
     )
 
 
+def _named_range_destinations(expression: str | None, owner: str | None) -> Iterator[tuple[str, str]]:
+    # A local name can mix unqualified ranges on its own sheet with ranges on other sheets.
+    if not expression:
+        return
+    try:
+        tokens = Tokenizer("=" + expression).items
+    except TokenizerError as error:
+        raise ValueError("Safe Sync cannot parse an Excel defined name") from error
+    if not tokens or tokens[0].subtype != "RANGE":
+        return
+    for token in tokens:
+        if token.subtype != "RANGE":
+            continue
+        title, separator, reference = token.value.rpartition("!")
+        if separator:
+            if title.startswith("'") and title.endswith("'"):
+                title = title[1:-1].replace("''", "'")
+            yield title, reference
+        elif owner is not None:
+            yield owner, reference
+
+
 def _defined_name_conflicts(
     workbook: OpenpyxlWorkbook,
-    sheet: Any,
     action: WriteAction,
     old_bounds: tuple[int, int, int, int],
     new_bounds: tuple[int, int, int, int],
 ) -> list[IdentityConflict]:
     conflicts: list[IdentityConflict] = []
-    containers = (
-        ("workbook", workbook.defined_names),
-        ("worksheet", getattr(sheet, "defined_names", {})),
-    )
-    for name_scope, container in containers:
+    containers = [
+        (None, workbook.defined_names),
+        *((sheet.title, sheet.defined_names) for sheet in workbook.worksheets),
+    ]
+    for owner, container in containers:
         for defined_name in container.values():
-            try:
-                destinations = list(defined_name.destinations)
-            except (AttributeError, TypeError, ValueError):
-                destinations = []
-            attr_text = getattr(defined_name, "attr_text", None)
-            if (
-                not destinations
-                and name_scope == "worksheet"
-                and getattr(defined_name, "type", None) == "RANGE"
-                and isinstance(attr_text, str)
-            ):
-                try:
-                    _defined_name_bounds(attr_text)
-                except ValueError:
-                    pass
-                else:
-                    destinations = [(action.sheet_name, attr_text)]
+            destinations = _named_range_destinations(defined_name.attr_text, owner)
             for destination_sheet, destination_range in destinations:
-                if destination_sheet != action.sheet_name:
+                if destination_sheet.lower() != action.sheet_name.lower():
                     continue
                 try:
                     destination_bounds = _defined_name_bounds(destination_range)
@@ -275,7 +278,7 @@ def _defined_name_conflicts(
                 if not scopes:
                     continue
                 conflicts.append(
-                    _conflict(
+                    make_conflict(
                         "unsupported-defined-name",
                         (
                             "The write action intersects an Excel defined name whose "
@@ -284,7 +287,7 @@ def _defined_name_conflicts(
                         entity_ids=[action.device_id, action.rack_id],
                         evidence=[
                             f"defined_name={defined_name.name}",
-                            f"name_scope={name_scope}",
+                            f"name_scope={'workbook' if owner is None else 'worksheet'}",
                             f"range={destination_range}",
                             f"scope={'+'.join(scopes)}",
                         ],
@@ -323,7 +326,7 @@ def _unsupported_action_metadata_conflicts(
             if getattr(cell, metadata_kind, None) is None:
                 continue
             conflicts.append(
-                _conflict(
+                make_conflict(
                     code,
                     (
                         f"The {'/'.join(scopes)} cell {coordinate} contains an Excel "
@@ -359,7 +362,7 @@ def _unsupported_action_metadata_conflicts(
             if not scopes:
                 continue
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "unsupported-data-validation",
                     (
                         "The write action intersects Excel data validation that Safe Sync "
@@ -376,7 +379,6 @@ def _unsupported_action_metadata_conflicts(
     conflicts.extend(
         _defined_name_conflicts(
             workbook,
-            sheet,
             action,
             old_bounds,
             new_bounds,
@@ -403,7 +405,7 @@ def _unsupported_threaded_comment_conflicts(
     if not unsupported_parts:
         return []
     return [
-        _conflict(
+        make_conflict(
             "unsupported-threaded-comments",
             (
                 "The workbook contains modern threaded comments that openpyxl cannot "
@@ -448,7 +450,7 @@ def _source_conflicts(project: RackProject, source: Path) -> list[IdentityConfli
     conflicts: list[IdentityConflict] = []
     if project.source_workbook is None or project.workbook_fingerprint is None:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "unbound-project-source",
                 "The project has no bound source workbook and fingerprint",
             )
@@ -457,7 +459,7 @@ def _source_conflicts(project: RackProject, source: Path) -> list[IdentityConfli
     expected = normalize_path(Path(project.source_workbook))
     if source != expected:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "wrong-source-workbook",
                 "The workbook is not the source bound to this project",
                 evidence=[f"expected={expected}", f"actual={source}"],
@@ -466,7 +468,7 @@ def _source_conflicts(project: RackProject, source: Path) -> list[IdentityConfli
         return conflicts
     if not source.is_file():
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "source-workbook-missing",
                 "The bound source workbook does not exist",
                 evidence=[str(source)],
@@ -476,7 +478,7 @@ def _source_conflicts(project: RackProject, source: Path) -> list[IdentityConfli
     current = sha256_file(source)
     if current != project.workbook_fingerprint:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "stale-project-fingerprint",
                 "The workbook changed after the project state was captured; rescan first",
                 evidence=[
@@ -499,7 +501,7 @@ def _workbook_layout_conflicts(
     workbook = load_workbook(source, read_only=False, data_only=False)
     try:
         if any(name not in workbook.sheetnames for name in (source_sheet, action.sheet_name)):
-            return [_conflict("source-sheet-missing", "The source or target Sheet no longer exists",
+            return [make_conflict("source-sheet-missing", "The source or target Sheet no longer exists",
                               entity_ids=[action.device_id])]
         old_bounds = _bounds(action.old_range)
         new_bounds = _bounds(action.new_range)
@@ -518,11 +520,11 @@ def _workbook_layout_conflicts(
                 merged_bounds = (merged.min_col, merged.min_row, merged.max_col, merged.max_row)
                 own_merge = name == source_sheet and merged_range == normalized_old
                 if _ranges_overlap(local_old, merged_bounds) and not own_merge:
-                    conflicts.append(_conflict("source-merge-conflict",
+                    conflicts.append(make_conflict("source-merge-conflict",
                         "The current device intersects an unrelated merged range",
                         entity_ids=[action.device_id], evidence=[name, merged_range]))
                 if _ranges_overlap(local_new, merged_bounds) and (action.operation == "add" or not own_merge):
-                    conflicts.append(_conflict("target-merge-conflict",
+                    conflicts.append(make_conflict("target-merge-conflict",
                         "The target range intersects an existing merged range",
                         entity_ids=[action.device_id, action.rack_id], evidence=[name, merged_range]))
             if name != action.sheet_name:
@@ -533,7 +535,7 @@ def _workbook_layout_conflicts(
                     if action.operation != "add" and name == source_sheet and _cell_in_bounds(row, column, old_bounds):
                         continue
                     if sheet.cell(row, column).value not in (None, ""):
-                        conflicts.append(_conflict("target-cell-not-empty",
+                        conflicts.append(make_conflict("target-cell-not-empty",
                             "The target contains workbook data unknown to the project",
                             entity_ids=[action.device_id, action.rack_id],
                             evidence=[name, sheet.cell(row, column).coordinate]))
@@ -541,7 +543,7 @@ def _workbook_layout_conflicts(
         anchor_value = workbook[source_sheet].cell(old_min_row, old_min_col).value
         expected_text = action.expected_text if action.expected_text is not None else action.display_text
         if action.operation != "add" and str(anchor_value) != expected_text:
-            conflicts.append(_conflict("source-device-text-mismatch",
+            conflicts.append(make_conflict("source-device-text-mismatch",
                 "The source cell no longer contains the expected device text",
                 entity_ids=[action.device_id], evidence=[f"expected={expected_text!r}", f"actual={anchor_value!r}"]))
     finally:
@@ -569,7 +571,7 @@ def _extended_edit_metadata_conflicts(source: Path, action: WriteAction) -> list
                        for node in root.iter()):
                     unsupported.append(name + ":unsupported-extension-or-rich-text")
         if unsupported:
-            return [_conflict("unsupported-workbook-object",
+            return [make_conflict("unsupported-workbook-object",
                 "Location/height edits cannot safely preserve these workbook objects",
                 entity_ids=[action.device_id], evidence=sorted(unsupported))]
     workbook = load_workbook(source, read_only=False, data_only=False)
@@ -579,11 +581,11 @@ def _extended_edit_metadata_conflicts(source: Path, action: WriteAction) -> list
             sheet = workbook[name]
             for table in sheet.tables.values():
                 if _ranges_overlap(bounds, _bounds(table.ref)):
-                    conflicts.append(_conflict("unsupported-excel-table", "Edit intersects an Excel Table",
+                    conflicts.append(make_conflict("unsupported-excel-table", "Edit intersects an Excel Table",
                                                evidence=[name, table.ref]))
             for formatting in sheet.conditional_formatting:
                 if any(_ranges_overlap(bounds, _bounds(str(ref))) for ref in formatting.sqref.ranges):
-                    conflicts.append(_conflict("unsupported-conditional-formatting",
+                    conflicts.append(make_conflict("unsupported-conditional-formatting",
                         "Edit intersects conditional formatting", evidence=[name, str(formatting.sqref)]))
     finally:
         workbook.close()
@@ -598,17 +600,27 @@ def _action_ranges(action: WriteAction) -> tuple[tuple[str, tuple[int, int, int,
 
 
 def _plan_overlap_conflicts(actions: Sequence[WriteAction]) -> list[IdentityConflict]:
+    if len(actions) < 2:
+        return []
+    geometry = [
+        (action, _u_range(action.start_u, action.end_u), _action_ranges(action))
+        for action in actions
+    ]
     conflicts = []
-    for index, left in enumerate(actions):
-        for right in actions[index + 1:]:
-            if left.rack_id == right.rack_id and set(_u_range(left.start_u, left.end_u)).intersection(_u_range(right.start_u, right.end_u)):
-                conflicts.append(_conflict("plan-target-overlap", "Two actions target overlapping U units",
-                    entity_ids=[left.device_id, right.device_id, left.rack_id]))
-            if any(left_sheet == right_sheet and _ranges_overlap(left_bounds, right_bounds)
-                   for left_sheet, left_bounds in _action_ranges(left)
-                   for right_sheet, right_bounds in _action_ranges(right)):
-                conflicts.append(_conflict("plan-cell-range-overlap", "Two actions touch overlapping workbook cells",
-                    entity_ids=[left.device_id, right.device_id]))
+    for (left, left_u, left_cells), (right, right_u, right_cells) in combinations(geometry, 2):
+        if left.rack_id == right.rack_id and left_u.start < right_u.stop and right_u.start < left_u.stop:
+            conflicts.append(make_conflict(
+                "plan-target-overlap", "Two actions target overlapping U units",
+                entity_ids=[left.device_id, right.device_id, left.rack_id],
+            ))
+        if any(
+            left_sheet == right_sheet and _ranges_overlap(left_bounds, right_bounds)
+            for left_sheet, left_bounds in left_cells for right_sheet, right_bounds in right_cells
+        ):
+            conflicts.append(make_conflict(
+                "plan-cell-range-overlap", "Two actions touch overlapping workbook cells",
+                entity_ids=[left.device_id, right.device_id],
+            ))
     return conflicts
 
 def _plan_device_change(
@@ -622,19 +634,11 @@ def _plan_device_change(
     allow_resize: bool = False,
     display_text: str | None = None,
 ) -> WritePlan:
-    source = (
-        normalize_path(workbook_path)
-        if workbook_path is not None
-        else (
-            normalize_path(Path(project.source_workbook))
-            if project.source_workbook is not None
-            else None
-        )
-    )
+    source = _plan_source(project, workbook_path)
     conflicts = list(project_error_conflicts(project))
     if source is None:
         conflicts.append(
-            _conflict("unbound-project-source", "The project has no bound source workbook")
+            make_conflict("unbound-project-source", "The project has no bound source workbook")
         )
         return _plan(project, source, conflicts=conflicts)
     conflicts.extend(_source_conflicts(project, source))
@@ -650,7 +654,7 @@ def _plan_device_change(
         or len(mappings) != 1
     ):
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "ambiguous-project-entity",
                 "Device, rack, active Placement, and current Mapping must each be unique",
                 entity_ids=[device_id, rack_id],
@@ -671,7 +675,7 @@ def _plan_device_change(
     old_racks = [item for item in project.racks if item.rack_id == placement.rack_id]
     if len(old_racks) != 1:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "ambiguous-source-rack",
                 "The current Placement does not resolve to exactly one rack",
                 entity_ids=[device_id, placement.rack_id],
@@ -682,7 +686,7 @@ def _plan_device_change(
 
     if rack.status != "active":
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "target-rack-missing",
                 "A device cannot be moved to a missing rack",
                 entity_ids=[device_id, rack_id],
@@ -690,7 +694,7 @@ def _plan_device_change(
         )
     if mapping.rack_id != placement.rack_id:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "mapping-placement-rack-mismatch",
                 "The current Mapping and Placement disagree on rack identity",
                 entity_ids=[device_id, placement.rack_id, mapping.rack_id or ""],
@@ -698,7 +702,7 @@ def _plan_device_change(
         )
     if not allow_resize and abs(end_u - start_u) + 1 != placement.height_u:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "device-height-change",
                 "A move must preserve the device U height",
                 entity_ids=[device_id],
@@ -710,7 +714,7 @@ def _plan_device_change(
         )
     if start_u < 1 or end_u < 1 or start_u > rack.height_u or end_u > rack.height_u:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "u-out-of-bounds",
                 f"Target U {start_u}-{end_u} is outside 1-{rack.height_u}",
                 entity_ids=[device_id, rack_id],
@@ -721,18 +725,16 @@ def _plan_device_change(
     missing_u = [unit for unit in _u_range(start_u, end_u) if unit not in rack.u_to_row]
     if missing_u:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "u-axis-gap",
                 f"Rack {rack_id} is missing U rows for {missing_u}",
                 entity_ids=[device_id, rack_id],
             )
         )
-    overlap = _occupied_units(project, rack_id, device_id).intersection(
-        _u_range(start_u, end_u)
-    )
+    overlap = _occupied_units(project, rack_id, device_id, _u_range(start_u, end_u))
     if overlap:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "target-u-occupied",
                 f"Target U {sorted(overlap)} is already occupied",
                 entity_ids=[device_id, rack_id],
@@ -753,7 +755,7 @@ def _plan_device_change(
         )
     except (KeyError, ValueError) as error:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "device-width-or-layout-conflict",
                 str(error),
                 entity_ids=[device_id, rack_id],
@@ -787,7 +789,7 @@ def _plan_device_change(
         conflicts.extend(_workbook_layout_conflicts(source, action))
     except (KeyError, OSError, ValueError) as error:
         conflicts.append(
-            _conflict(
+            make_conflict(
                 "workbook-preflight-failed",
                 f"Workbook preflight failed: {error}",
                 entity_ids=[device_id, rack_id],
@@ -830,18 +832,17 @@ def plan_device_edits(
     project: RackProject, requests: Sequence[EditRequest], *, workbook_path: Path | None = None,
 ) -> WritePlan:
     """Plan independent changes atomically; swaps/source dependencies are refused."""
-    source = normalize_path(workbook_path) if workbook_path is not None else (
-        normalize_path(Path(project.source_workbook)) if project.source_workbook else None)
+    source = _plan_source(project, workbook_path)
     conflicts = list(project_error_conflicts(project))
     if source is None:
-        conflicts.append(_conflict("unbound-project-source", "The project has no bound workbook"))
+        conflicts.append(make_conflict("unbound-project-source", "The project has no bound workbook"))
     else:
         conflicts.extend(_source_conflicts(project, source))
     actions: list[WriteAction] = []
     seen: set[str] = set()
     for request in requests:
         if request.device_id in seen:
-            conflicts.append(_conflict("duplicate-plan-device", "A device can only appear once",
+            conflicts.append(make_conflict("duplicate-plan-device", "A device can only appear once",
                                        entity_ids=[request.device_id]))
             continue
         seen.add(request.device_id)
@@ -852,19 +853,19 @@ def plan_device_edits(
         actions.extend(planned.actions)
     conflicts.extend(_plan_overlap_conflicts(actions))
     return _plan(project, source, actions=tuple(actions) if not conflicts else (),
-                 conflicts=_deduplicate_conflicts(conflicts))
+                 conflicts=distinct_conflicts(conflicts))
 
 
 def _write_text_conflicts(project: RackProject, text: str) -> list[IdentityConflict]:
     try:
         validate_excel_text(text)
     except ValueError as error:
-        return [_conflict("invalid-device-text", str(error))]
+        return [make_conflict("invalid-device-text", str(error))]
     profile = load_stored_profile(project.profile_id, project.metadata)
     if profile is not None and text.strip().casefold() in {
         label.casefold() for label in profile.text.ignore_exact
     }:
-        return [_conflict("ignored-device-text", "The bound Profile would ignore this device text")]
+        return [make_conflict("ignored-device-text", "The bound Profile would ignore this device text")]
     return []
 
 
@@ -873,12 +874,10 @@ def plan_device_add(
     workbook_path: Path | None = None, device_id: str | None = None,
 ) -> WritePlan:
     """Plan a new device across the rack's contiguous device area; no writes occur."""
-    source = normalize_path(workbook_path) if workbook_path is not None else (
-        normalize_path(Path(project.source_workbook)) if project.source_workbook is not None else None
-    )
+    source = _plan_source(project, workbook_path)
     conflicts = list(project_error_conflicts(project))
     if source is None:
-        conflicts.append(_conflict("unbound-project-source", "The project has no bound workbook"))
+        conflicts.append(make_conflict("unbound-project-source", "The project has no bound workbook"))
     else:
         conflicts.extend(_source_conflicts(project, source))
     if conflicts:
@@ -887,31 +886,31 @@ def plan_device_add(
     conflicts.extend(_write_text_conflicts(project, display_text))
     racks = [rack for rack in project.racks if rack.rack_id == rack_id and rack.status == "active"]
     if len(racks) != 1:
-        conflicts.append(_conflict("ambiguous-target-rack", "The target rack must be uniquely active"))
+        conflicts.append(make_conflict("ambiguous-target-rack", "The target rack must be uniquely active"))
         return _plan(project, source, conflicts=conflicts)
     rack = racks[0]
     if start_u < 1 or end_u < 1 or start_u > rack.height_u or end_u > rack.height_u:
-        conflicts.append(_conflict("u-out-of-bounds", "Target U range is outside the rack"))
+        conflicts.append(make_conflict("u-out-of-bounds", "Target U range is outside the rack"))
     elif any(u not in rack.u_to_row for u in _u_range(start_u, end_u)):
-        conflicts.append(_conflict("u-axis-gap", "Target U range contains missing U rows"))
+        conflicts.append(make_conflict("u-axis-gap", "Target U range contains missing U rows"))
     if conflicts:
         return _plan(project, source, conflicts=conflicts)
-    if _occupied_units(project, rack_id, "").intersection(_u_range(start_u, end_u)):
-        conflicts.append(_conflict("target-u-occupied", "Target U range is already occupied"))
+    if _occupied_units(project, rack_id, "", _u_range(start_u, end_u)):
+        conflicts.append(make_conflict("target-u-occupied", "Target U range is already occupied"))
     columns = sorted(rack.device_columns)
     if not columns or columns != list(range(columns[0], columns[-1] + 1)):
-        conflicts.append(_conflict("device-width-or-layout-conflict", "Device area must be contiguous"))
+        conflicts.append(make_conflict("device-width-or-layout-conflict", "Device area must be contiguous"))
     created_id = device_id if device_id is not None else new_entity_id("DEV")
     if (
         not isinstance(created_id, str) or not created_id.strip() or len(created_id) > 128
         or any(device.device_id == created_id for device in project.devices)
     ):
-        conflicts.append(_conflict("duplicate-or-invalid-device-id", "New device identity is invalid or exists"))
+        conflicts.append(make_conflict("duplicate-or-invalid-device-id", "New device identity is invalid or exists"))
     if conflicts:
         return _plan(project, source, conflicts=conflicts)
     rows = [rack.u_to_row[u] for u in _u_range(start_u, end_u)]
     if sorted(rows) != list(range(min(rows), max(rows) + 1)):
-        return _plan(project, source, conflicts=[_conflict("u-axis-gap", "Target rows are not contiguous")])
+        return _plan(project, source, conflicts=[make_conflict("u-axis-gap", "Target rows are not contiguous")])
     target = _a1(columns[0], min(rows), columns[-1], max(rows))
     action = WriteAction(
         device_id=created_id, rack_id=rack_id, sheet_name=rack.source_sheet or "",
@@ -922,7 +921,7 @@ def plan_device_add(
         conflicts.extend(_workbook_layout_conflicts(source, action))
         conflicts.extend(project_error_conflicts(_project_after_plan(project, _plan(project, source, actions=(action,)))))
     except (KeyError, OSError, ValueError) as error:
-        conflicts.append(_conflict("workbook-preflight-failed", str(error)))
+        conflicts.append(make_conflict("workbook-preflight-failed", str(error)))
     return _plan(project, source, actions=() if conflicts else (action,), conflicts=conflicts)
 
 
@@ -931,11 +930,9 @@ def plan_device_rename(
 ) -> WritePlan:
     """Plan a text-only edit with unchanged geometry and stable identity."""
     placements = _active_placements(project, device_id)
-    source = normalize_path(workbook_path) if workbook_path is not None else (
-        normalize_path(Path(project.source_workbook)) if project.source_workbook is not None else None
-    )
+    source = _plan_source(project, workbook_path)
     if len(placements) != 1:
-        return _plan(project, source, conflicts=[_conflict("ambiguous-project-entity", "Device has no unique placement")])
+        return _plan(project, source, conflicts=[make_conflict("ambiguous-project-entity", "Device has no unique placement")])
     placement = placements[0]
     base = plan_device_move(
         project, device_id, placement.rack_id, placement.start_u, placement.end_u, workbook_path=source,
@@ -959,29 +956,8 @@ def plan_device_rename(
     try:
         conflicts.extend(_workbook_layout_conflicts(source, action))
     except (KeyError, OSError, ValueError) as error:
-        conflicts.append(_conflict("workbook-preflight-failed", str(error)))
+        conflicts.append(make_conflict("workbook-preflight-failed", str(error)))
     return _plan(project, source, actions=() if conflicts else (action,), conflicts=conflicts)
-
-
-def _deduplicate_conflicts(
-    conflicts: Sequence[IdentityConflict],
-) -> list[IdentityConflict]:
-    unique: list[IdentityConflict] = []
-    seen: set[tuple[object, ...]] = set()
-    for conflict in conflicts:
-        key = (
-            conflict.code,
-            conflict.severity,
-            conflict.message,
-            tuple(conflict.entity_ids),
-            tuple(conflict.candidate_refs),
-            tuple(conflict.evidence),
-        )
-        if key in seen:
-            continue
-        seen.add(key)
-        unique.append(conflict)
-    return unique
 
 
 def plan_device_moves(
@@ -991,22 +967,14 @@ def plan_device_moves(
     workbook_path: Path | None = None,
 ) -> WritePlan:
     """Build one conservative Safe Sync plan for independent device moves."""
-    source = (
-        normalize_path(workbook_path)
-        if workbook_path is not None
-        else (
-            normalize_path(Path(project.source_workbook))
-            if project.source_workbook is not None
-            else None
-        )
-    )
+    source = _plan_source(project, workbook_path)
     actions: list[WriteAction] = []
     conflicts: list[IdentityConflict] = []
     seen_devices: set[str] = set()
     for move in moves:
         if move.device_id in seen_devices:
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "duplicate-plan-device",
                     "A write plan cannot move the same device more than once",
                     entity_ids=[move.device_id],
@@ -1031,7 +999,7 @@ def plan_device_moves(
         project,
         source,
         actions=tuple(actions) if not conflicts else (),
-        conflicts=_deduplicate_conflicts(conflicts),
+        conflicts=distinct_conflicts(conflicts),
     )
 
 
@@ -1288,16 +1256,16 @@ def _refresh_plan(
 ) -> WritePlan:
     conflicts: list[IdentityConflict] = []
     if plan.project_revision != _project_revision(project):
-        conflicts.append(_conflict("stale-write-plan", "The project state changed after this plan was prepared"))
+        conflicts.append(make_conflict("stale-write-plan", "The project state changed after this plan was prepared"))
     if plan.project_id != project.project_id:
-        conflicts.append(_conflict("stale-write-plan", "The plan belongs to another project"))
+        conflicts.append(make_conflict("stale-write-plan", "The plan belongs to another project"))
     if plan.source_path != str(source):
         conflicts.append(
-            _conflict("stale-write-plan", "The plan belongs to another workbook")
+            make_conflict("stale-write-plan", "The plan belongs to another workbook")
         )
     if plan.source_fingerprint != project.workbook_fingerprint:
         conflicts.append(
-            _conflict("stale-write-plan", "The plan fingerprint is no longer current")
+            make_conflict("stale-write-plan", "The plan fingerprint is no longer current")
         )
     if not plan.actions:
         conflicts.extend(_source_conflicts(project, source))
@@ -1306,7 +1274,7 @@ def _refresh_plan(
     for action in plan.actions:
         if action.device_id in seen_devices:
             conflicts.append(
-                _conflict(
+                make_conflict(
                     "duplicate-plan-device",
                     "A write plan cannot move the same device more than once",
                     entity_ids=[action.device_id],
@@ -1330,13 +1298,13 @@ def _refresh_plan(
         elif action.operation == "rename":
             refreshed = plan_device_rename(project, action.device_id, action.display_text, workbook_path=source)
         else:
-            conflicts.append(_conflict("unsupported-write-operation", "Unknown write operation"))
+            conflicts.append(make_conflict("unsupported-write-operation", "Unknown write operation"))
             continue
         conflicts.extend(refreshed.conflicts)
         if len(refreshed.actions) != 1 or refreshed.actions[0] != action:
             if not refreshed.conflicts:
                 conflicts.append(
-                    _conflict(
+                    make_conflict(
                         "stale-write-plan",
                         "The planned workbook action changed during freshness validation",
                         entity_ids=[action.device_id, action.rack_id],
@@ -1376,7 +1344,7 @@ def apply_writeback(
         rejected = replace(
             plan,
             conflicts=(
-                _conflict(
+                make_conflict(
                     "detached-write-unsupported",
                     "Safe Sync only commits to the source workbook bound to the project",
                 ),

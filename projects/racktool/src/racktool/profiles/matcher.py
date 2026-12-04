@@ -17,18 +17,6 @@ def _score(hits: int, total: int) -> float:
     return round(hits / total, 4)
 
 
-def _sheet_pairing(sheet: SheetAnalysis) -> str:
-    paired = sum(1 for rack in sheet.racks if rack.right_axis_column is not None)
-    edge = sum(1 for rack in sheet.racks if rack.right_axis_column is None)
-    if paired and edge:
-        return "mixed"
-    if paired:
-        return "paired"
-    if edge:
-        return "single_axis_edge"
-    return "none"
-
-
 def match_profile_to_sheet(profile: LayoutProfile, sheet: SheetAnalysis) -> ProfileMatchResult:
     reasons: list[str] = []
     hard_mismatches: list[str] = []
@@ -87,7 +75,7 @@ def match_profile_to_sheet(profile: LayoutProfile, sheet: SheetAnalysis) -> Prof
         )
 
     checks += 1
-    pairing = _sheet_pairing(sheet)
+    pairing = sheet.axis_pairing
     if sheet.racks and (profile.u_axis.pairing == "any" or pairing == profile.u_axis.pairing):
         hits += 1
         reasons.append(f"axis pairing is {pairing}")

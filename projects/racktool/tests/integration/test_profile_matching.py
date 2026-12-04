@@ -380,3 +380,17 @@ def test_layout_fingerprint_tracks_geometry_not_business_text(tmp_path: Path) ->
     assert first.features == renamed.features
     assert first.layout_sha256 != shifted.layout_sha256
     assert first.features != shifted.features
+
+
+def test_fingerprint_uses_one_source_version_for_cached_analysis(tmp_path: Path) -> None:
+    path = tmp_path / "room.xlsx"
+    _make_fingerprint_workbook(path, left_column=1, title_row=1, rack_name="A", device_text="S")
+    cached = analyze_workbook(path)
+    initial = fingerprint_workbook(path)
+    assert fingerprint_workbook(path, cached, expected_sha256=initial.workbook_sha256) == initial
+    _make_fingerprint_workbook(path, left_column=6, title_row=10, rack_name="A", device_text="S")
+    current = fingerprint_workbook(path)
+    assert current.layout_sha256 != initial.layout_sha256
+    assert fingerprint_workbook(path, cached) == current
+    with pytest.raises(ValueError, match="SHA256"):
+        fingerprint_workbook(path, cached, expected_sha256=initial.workbook_sha256)
