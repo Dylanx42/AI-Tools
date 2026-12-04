@@ -56,6 +56,8 @@ python3 "$SKILL_DIR/scripts/visio.py" verify --before "$BACKUP" --after "$DRAWIN
 - 原生网络图标、小比例、对齐设备、就近端口/IP；先正确区分并行/串联，再做美化。未知速率、HA口/IP、冗余链路不补造。二层物理口不填三层IP；同一子接口多地址能力按实机资料处理。
 - 多地址用图内紧凑表格；共享地址、成员预留与真实接口地址分清。说明直接进图或表正文，不自动加小号斜体脚注。
 - 不默认并行开多个 Agent 操作同一 Visio。大量只读取证可分工，文档写入保持单写者。
+- 只有用户明确要求微软 Visio Desktop MCP 或跨机 IP 桥接时才启用 [IP 桥接说明](bridge/README.md)；常规绘图仍走默认 Parallels `prlctl` + COM 路径，同一工作图保持单写者。
+- `PrlJob_GetResult` / `PrlJob_GetRetCode` 错误和超时都可能出现在写入之后，先核对工作副本、输出预览和 Visio 未保存状态，再决定是否补做。
 - 同一错误最多诊断一次、针对性重试一次；遇到工具权限拒绝不换接口绕过。Windows 执行策略保持原样，不运行 `Set-ExecutionPolicy`。VM挂起/关闭时不反复调用、不自动唤醒，继续本地工作并标明实机验证状态。
 - Native Export + XML 核验是文件验证；只有实际看到更新后的窗口才报告桌面验收。虚拟机截图可能停在旧帧。
 
