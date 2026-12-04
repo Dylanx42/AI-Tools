@@ -1,0 +1,41 @@
+name: visio-native
+
+on:
+  pull_request:
+    paths:
+      - "projects/visio-native/**"
+      - ".github/workflows/visio-native.yml"
+  push:
+    branches: [main]
+    paths:
+      - "projects/visio-native/**"
+      - ".github/workflows/visio-native.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Read routing and PowerShell syntax
+    runs-on: windows-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: projects/visio-native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: projects/visio-native
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -B -m unittest discover -s tests -v
+      - name: Parse scripts with Windows PowerShell
+        shell: powershell
+        run: |
+          foreach ($file in Get-ChildItem scripts/*.ps1) {
+            $source = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
+            $errors = $null
+            $null = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
+            if ($errors) { throw ($errors -join [Environment]::NewLine) }
+          }

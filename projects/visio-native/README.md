@@ -1,0 +1,32 @@
+# Visio 原生快速绘图
+
+在 Mac 上通过 Parallels 的 `prlctl` 调用 Windows 桌面版 Visio。Codex 可以在 VSDX 工作副本中增页、按名称修改已有图形、导出指定页的 PNG 和 SVG，并在 Mac 上核对保留页。
+
+## 安装与使用
+
+Mac 需要 Python 3。绘图和原生导出还需要 Parallels Desktop、已登录的 Windows 用户、已安装并可打开图纸的桌面版 Visio，以及两端可访问的工作目录。读取页名和比对保留页只用 Python 标准库。
+
+首次安装时，将本项目目录复制为 `~/.codex/skills/visio-native`。已有同名安装时先备份。打开新的 Codex 会话，在有工作图的目录中提出任务，例如：
+
+> 用 $visio-native 打开拓扑图的工作副本，给指定页导出预览。沿线核对两端端口，看不清的字段标为“待确认”。
+
+也可以在本项目目录直接查看磁盘文件或探测已启动的虚拟机：
+
+```bash
+python3 scripts/visio.py inspect "$DRAWING"
+python3 scripts/visio.py probe --vm "$VM_NAME"
+```
+
+`DRAWING` 是 Mac 上的 VSDX 路径，`VM_NAME` 是 Parallels 中的虚拟机名称。调用 Windows 端导出时传入共享目录在 Windows 中的路径。若采用自定义映射，使用 `--guest-helper` 指向与本机同版本的 `render-copy.ps1`。完整示例见 [Skill 操作说明](SKILL.md)。
+
+## 旧图读取与验收
+
+读已保存的旧图使用 `render --saved-copy`。Windows 在独立 Visio 进程中打开只读副本，监督导出并按启动时取得的句柄回收进程。需要查看用户当前未保存的编辑时，使用普通 `render`。端口核对以原页和局部预览为据，只读清一端就记录这一端。业务方向需要图例、箭头或文字佐证。
+
+2026-12-05 在 Mac、Parallels 和 Windows 桌面 Visio 上完成正常导出、1 秒读取超时、错误页名三项验收。原件 SHA-256 一致，最终读取临时目录和 Visio 进程均为零。现场图纸和预览由原项目保管。
+
+在本项目目录运行以下命令可复查磁盘副本与当前会话两条读取路径的选择。测试替换了虚拟机调用，可在未安装 Visio 的环境运行。
+
+```bash
+python3 -B -m unittest discover -s tests -v
+```

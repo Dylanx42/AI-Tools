@@ -12,6 +12,7 @@
 | [codex-quota-bar](./projects/codex-quota-bar/) | macOS 菜单栏 | 看 Codex 额度还剩多少 |
 | [deepseek-harness-radar](./projects/deepseek-harness-radar/) | 观察笔记 | 跟踪 DeepSeek Harness 官方和插件生态 |
 | [racktool](./projects/racktool/) | Excel 工具 | 机柜表读取、核对和本地驾驶舱 |
+| [visio-native](./projects/visio-native/) | Codex Skill | 在 Mac 上调用 Windows Visio 修改拓扑、导出预览和核对保留页 |
 | [wf610-ble](./projects/wf610-ble/) | macOS 菜单栏 | 把 WF610A 蓝牙转成 SecureCRT 用的串口 |
 
 ## 仓库怎么摆
@@ -27,6 +28,7 @@
     ├── codex-quota-bar/
     ├── deepseek-harness-radar/
     ├── racktool/
+    ├── visio-native/
     └── wf610-ble/
 ```
 
