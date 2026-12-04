@@ -99,6 +99,18 @@ Never commit directly to `main` from a mixed local checkout. Never use force-pus
 - Keep private business workbooks Git-ignored. Do not substitute screenshots or synthetic fixtures for real Golden evidence.
 - Do not create a nested Git repository under RackTool.
 
+### `projects/visio-native/`
+
+- Mac-to-Parallels (`prlctl`) Windows Visio COM skill plus optional sanitized IP/TLS bridge (`bridge/`) for Microsoft Visio Desktop MCP.
+- Canonical source of truth is `projects/visio-native/` on `origin/main`; both Codex (`~/.codex/skills/visio-native`) and Antigravity (`~/.agents/skills/visio-native`) share the installed skill. External local integration directories are read-only reference origins and must not be modified by `AI-Tools` maintenance.
+- Keep `scripts/visio.py`, `scripts/native.ps1`, `scripts/render-copy.ps1`, and `scripts/demo.ps1` byte-for-byte aligned with real-Visio acceptance unless re-verified on Mac + Parallels + Windows desktop Visio.
+- Never commit customer `.vsdx` drawings, client screenshots, real customer names/IPs, one-time session tickets, or local `.NET`/Visio binaries.
+- Validate from `projects/visio-native/`:
+  - `python3 -B -m py_compile scripts/visio.py bridge/mac_relay.py`
+  - `python3 -B -m unittest discover -s tests -v`
+  - Windows CI also parses `scripts/*.ps1` with Windows PowerShell and builds `bridge/VisioPeer.csproj` with `.NET 10`.
+- Live Parallels/Visio COM and IP-bridge behavior can only be proven on this Mac with Windows Visio running; green CI does not prove live desktop behavior.
+
 ### `projects/wf610-ble/`
 
 - Native macOS Swift menu-bar app plus a Python BLE-to-PTY bridge.
