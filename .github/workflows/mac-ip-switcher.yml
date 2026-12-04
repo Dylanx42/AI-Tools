@@ -1,0 +1,29 @@
+name: mac-ip-switcher
+
+on:
+  push:
+    paths:
+      - "projects/mac-ip-switcher/**"
+      - ".github/workflows/mac-ip-switcher.yml"
+  pull_request:
+    paths:
+      - "projects/mac-ip-switcher/**"
+      - ".github/workflows/mac-ip-switcher.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: projects/mac-ip-switcher
+    steps:
+      - uses: actions/checkout@v4
+      - run: plutil -lint Info.plist
+      - run: ./test.sh
+      - run: ./build.sh
+      - run: codesign --verify --deep --strict --verbose=2 "dist/IP 快捷设置.app"
+      - run: '"dist/IP 快捷设置.app/Contents/MacOS/IPSwitcher" --self-check'

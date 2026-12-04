@@ -97,13 +97,28 @@ struct Service {
     let config: IPv4Configuration
     let current: IPv4Configuration
 
+    var isWiFi = false
+    var usb: String?
+    var hardwareAddress: String?
+    var linkActive: Bool?
+    var devicePresent = true
+    var isEthernet = false
+    var wired: Bool { !isWiFi && (isEthernet || usb != nil) && device.range(of: #"^en[0-9]+$"#, options: .regularExpression) != nil }
+
+    var displayName: String {
+        let prefix = usb == nil ? "" : "USB 有线 · "
+        return "\(prefix)\(name) · \(device)"
+    }
+
     var canConfigure: Bool { enabled && ipv4Enabled }
     var recoveryKey: String { "\(locationID)/\(id)" }
 }
 
 private let preferencesName = "IP 快捷设置" as CFString
 
-func services() -> [Service] {
+func services() -> [Service] { services(only: nil) }
+
+func services(only requestedID: String?) -> [Service] {
     guard let prefs = SCPreferencesCreate(nil, preferencesName, nil),
           let set = SCNetworkSetCopyCurrent(prefs),
           let locationID = SCNetworkSetGetSetID(set) as String?,
@@ -111,6 +126,7 @@ func services() -> [Service] {
     let store = SCDynamicStoreCreate(nil, preferencesName, nil, nil)
     return list.compactMap { service in
         guard let id = SCNetworkServiceGetServiceID(service) as String?,
+              requestedID == nil || requestedID == id,
               let name = SCNetworkServiceGetName(service) as String?,
               let interface = SCNetworkServiceGetInterface(service),
               let device = SCNetworkInterfaceGetBSDName(interface) as String? else { return nil }
@@ -119,10 +135,17 @@ func services() -> [Service] {
         let current = store.flatMap {
             SCDynamicStoreCopyValue($0, "State:/Network/Service/\(id)/IPv4" as CFString) as? [String: Any]
         } ?? [:]
+        let interfaceType = SCNetworkInterfaceGetInterfaceType(interface)
+        let link = store.flatMap { SCDynamicStoreCopyValue($0, "State:/Network/Interface/\(device)/Link" as CFString) as? [String: Any] }
         return Service(locationID: locationID, id: id, name: name, device: device,
                        enabled: SCNetworkServiceGetEnabled(service),
                        ipv4Enabled: proto.map { SCNetworkProtocolGetEnabled($0) } ?? false,
-                       config: IPv4Configuration(values: values), current: IPv4Configuration(values: current))
+                       config: IPv4Configuration(values: values), current: IPv4Configuration(values: current),
+                       isWiFi: interfaceType == kSCNetworkInterfaceTypeIEEE80211,
+                       usb: requestedID == nil && interfaceType == kSCNetworkInterfaceTypeEthernet ? usbProduct(for: device) : nil,
+                       hardwareAddress: SCNetworkInterfaceGetHardwareAddressString(interface) as String?,
+                       linkActive: link?["Active"] as? Bool, devicePresent: if_nametoindex(device) != 0,
+                       isEthernet: interfaceType == kSCNetworkInterfaceTypeEthernet)
     }
 }
 
@@ -152,12 +175,17 @@ enum IPv4WriteError: LocalizedError {
 }
 
 final class IPv4Writer {
-    private let authorization: AuthorizationRef
+    let authorization: AuthorizationRef
 
-    init() throws {
+    init(route: Bool = false) throws {
         var reference: AuthorizationRef?
         let status = AuthorizationCreate(nil, nil, [], &reference)
         guard status == errAuthorizationSuccess, let reference else { throw IPv4WriteError.authorization(status) }
+        let rights = IPSRequestNetworkRights(reference, route)
+        guard rights == errAuthorizationSuccess else {
+            AuthorizationFree(reference, [])
+            throw IPv4WriteError.authorization(rights)
+        }
         authorization = reference
     }
 
@@ -165,10 +193,26 @@ final class IPv4Writer {
         AuthorizationFree(authorization, [])
     }
 
+    static func protectDefault(_ exit: DefaultExit, device: String) throws {
+        switch exit {
+        case .unknown: throw FieldError("无法确认当前默认出口，请刷新后重试。")
+        case .interface(let current, _) where current == device:
+            throw FieldError("所选有线网卡正在承载默认出口，请使用独立维护接口。")
+        default: break
+        }
+    }
+
     /// Updates only the selected service's IPv4 protocol in the same network location.
     @discardableResult
     func apply(_ desired: IPv4Configuration, to service: Service) throws -> Bool {
-        guard desired != service.config else { return false }
+        guard service.wired, service.devicePresent, if_nametoindex(service.device) != 0 else { throw IPv4WriteError.unavailable }
+        if desired == service.config {
+            guard let current = services(only: service.id).first(where: {
+                $0.recoveryKey == service.recoveryKey && $0.device == service.device && $0.canConfigure
+            }) else { throw IPv4WriteError.unavailable }
+            guard current.config == desired else { throw IPv4WriteError.changed }
+            return false
+        }
         guard let prefs = SCPreferencesCreateWithAuthorization(nil, preferencesName, nil, authorization) else {
             throw IPv4WriteError.system("打开系统网络设置", SCError())
         }
@@ -184,6 +228,8 @@ final class IPv4Writer {
               SCNetworkServiceGetEnabled(target),
               let interface = SCNetworkServiceGetInterface(target),
               SCNetworkInterfaceGetBSDName(interface) as String? == service.device,
+              SCNetworkInterfaceGetInterfaceType(interface) == kSCNetworkInterfaceTypeEthernet,
+              SCNetworkInterfaceGetHardwareAddressString(interface) as String? == service.hardwareAddress,
               let proto = SCNetworkServiceCopyProtocol(target, kSCNetworkProtocolTypeIPv4),
               SCNetworkProtocolGetEnabled(proto) else {
             throw IPv4WriteError.unavailable
@@ -191,6 +237,7 @@ final class IPv4Writer {
         let actual = IPv4Configuration(values: SCNetworkProtocolGetConfiguration(proto) as? [String: Any] ?? [:])
         guard actual == service.config else { throw IPv4WriteError.changed }
 
+        try Self.protectDefault(DefaultExit.read(), device: service.device)
         guard stage(desired, for: proto) else {
             throw IPv4WriteError.system("准备 IPv4 配置", SCError())
         }
