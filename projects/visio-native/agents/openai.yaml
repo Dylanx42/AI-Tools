@@ -1,0 +1,4 @@
+interface:
+  display_name: "Visio 原生快速绘图"
+  short_description: "通过 PD 调用 Visio 批量绘制原生拓扑，支持原图增页、局部修订和快速校验"
+  default_prompt: "使用 $visio-native 在原 Visio 中高效绘制或修改拓扑，并核验接口地址和流量路径。"
