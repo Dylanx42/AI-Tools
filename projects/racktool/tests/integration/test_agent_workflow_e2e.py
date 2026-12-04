@@ -24,3 +24,14 @@ def test_scripted_conversation_and_table_workflow(tmp_path: Path) -> None:
     assert len(report["checks"]) == 6
     assert report["agent_manual_acceptance"] == {"Codex": "pending", "WorkBuddy": "pending", "TRAE": "pending"}
     assert (evidence / "events.json").exists()
+
+
+def test_optimized_python_cannot_issue_a_workflow_pass(tmp_path: Path) -> None:
+    script = Path(__file__).resolve().parents[2] / "scripts" / "verify_skill_workflows.py"
+    output = tmp_path / "evidence"
+    result = subprocess.run(
+        [sys.executable, "-O", str(script), "--output", str(output)], capture_output=True, check=False,
+    )
+    assert result.returncode != 0
+    assert b"requires assertions" in result.stderr
+    assert not output.exists()

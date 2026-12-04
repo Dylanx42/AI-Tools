@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 from zipfile import BadZipFile
 
@@ -16,8 +20,29 @@ from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet.worksheet import Worksheet
 
 from racktool.core.ooxml import load_xlsx_workbook
-from racktool.models.domain import CellRange
 from racktool.models.workbook import CellInfo, SheetInfo, WorkbookInfo
+
+
+def _check_workbook_path(source: Path) -> None:
+    if source.suffix.lower() != ".xlsx":
+        raise ValueError("RackTool inspect currently supports only .xlsx files")
+    if not source.is_file():
+        raise FileNotFoundError(source)
+
+
+@contextmanager
+def captured_workbook(source: Path) -> Iterator[Path]:
+    """Keep multi-pass reads on one version, including in read-only source directories."""
+    _check_workbook_path(source)
+    with TemporaryDirectory(prefix="racktool-read-") as directory:
+        snapshot = Path(directory) / source.name
+        shutil.copyfile(source, snapshot)
+        try:
+            yield snapshot
+        except ValueError as error:
+            if str(error) == f"Invalid XLSX workbook: {snapshot}":
+                raise ValueError(f"Invalid XLSX workbook: {source}") from error
+            raise
 
 
 def _color(color: Color | None) -> dict[str, Any] | None:
@@ -94,22 +119,25 @@ def _used_range(cells: list[Cell]) -> str | None:
     columns = [cell.column for cell in cells]
     min_row, max_row = min(rows), max(rows)
     min_col, max_col = min(columns), max(columns)
-    a1 = f"{get_column_letter(min_col)}{min_row}:{get_column_letter(max_col)}{max_row}"
-    return CellRange(min_row, max_row, min_col, max_col, a1).a1
+    return f"{get_column_letter(min_col)}{min_row}:{get_column_letter(max_col)}{max_row}"
 
 
 def _scan_sheet(sheet: Worksheet, index: int) -> SheetInfo:
+    # Normal-mode Worksheet.iter_rows() allocates every missing cell inside the
+    # bounding rectangle. openpyxl 3.x keeps materialized cells keyed by (row, col).
     scanned_cells = [
-        cell
-        for row in sheet.iter_rows()
-        for cell in row
+        cell for _, cell in sorted(sheet._cells.items())
         if isinstance(cell, Cell) and (cell.value is not None or cell.has_style)
     ]
-    content_cells = [cell for cell in scanned_cells if cell.value is not None]
-    cells = [
-        CellInfo(cell.coordinate, _json_value(cell.value), cell.data_type, _style_signature(cell))
-        for cell in scanned_cells
-    ]
+    signatures: dict[int, str] = {}
+    cells = []
+    for cell in scanned_cells:
+        style = cell.style_id
+        if style not in signatures:
+            signatures[style] = _style_signature(cell)
+        cells.append(CellInfo(
+            cell.coordinate, _json_value(cell.value), cell.data_type, signatures[style],
+        ))
     row_heights = {
         str(row): float(dimension.height)
         for row, dimension in sorted(sheet.row_dimensions.items())
@@ -124,8 +152,9 @@ def _scan_sheet(sheet: Worksheet, index: int) -> SheetInfo:
         name=sheet.title,
         index=index,
         state=sheet.sheet_state,
-        reported_dimension=sheet.calculate_dimension(),
-        used_range=_used_range(content_cells),
+        # The original scanner included leading empty rows and columns in this field.
+        reported_dimension=f"A1:{get_column_letter(sheet.max_column)}{sheet.max_row}",
+        used_range=_used_range([cell for cell in scanned_cells if cell.value is not None]),
         cells=cells,
         merged_ranges=sorted(str(cell_range) for cell_range in sheet.merged_cells.ranges),
         row_heights=row_heights,
@@ -138,10 +167,7 @@ def _scan_sheet(sheet: Worksheet, index: int) -> SheetInfo:
 def scan_workbook(path: Path) -> WorkbookInfo:
     """Read XLSX structure without mutating the source workbook."""
     workbook_path = path.expanduser()
-    if workbook_path.suffix.lower() != ".xlsx":
-        raise ValueError("RackTool inspect currently supports only .xlsx files")
-    if not workbook_path.is_file():
-        raise FileNotFoundError(workbook_path)
+    _check_workbook_path(workbook_path)
 
     try:
         workbook = load_xlsx_workbook(workbook_path)

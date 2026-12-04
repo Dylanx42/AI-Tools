@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from typing import Any
 
+from racktool.cli import print_json
 from racktool.profiles.adaptation import check_layout, inspect_layout, propose_layout
 
 
@@ -48,6 +48,6 @@ def handle_layout_cli(args: argparse.Namespace) -> int:
             args.workbook, args.output, sheet_name=args.sheet, profile_id=args.profile_id,
             hints=hints or None, expected_sha256=args.expected_sha256,
         )
-    print(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True))
+    print_json(result)
     # Inspect is informational; propose/check distinguish a usable rule from review.
     return 0 if args.layout_command == "inspect" or result["status"] == "ready_for_import" else 1

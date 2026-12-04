@@ -3,6 +3,8 @@
 RackTool 是一个跨平台、离线优先的 Excel 机柜管理工具。它最终将以统一的 RackCore
 连接 CLI、桌面界面和可选的 Agent 工作流，同时把结构化机柜数据作为事实层。
 
+2026-12-04 源码审查涵盖读图性能、项目恢复、写回和导出。按工作负载拆分的基准、兼容性核对及后续优先级见[性能与边界审查](docs/updates/2026-12-04-performance-and-boundaries.md)。
+
 开发分工自 2026-10-26 起调整为 **本地主开发、云端协作**：用户本地 Astra 可用时在本机实现、
 调试和验收；云端接明确分工的审查或独立任务，GitHub 继续保存正式版本。详见
 [本地优先开发规范与接管提示词](docs/development/local-first-workflow.md)。源码开发需要本地 checkout

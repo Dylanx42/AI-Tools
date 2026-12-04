@@ -10,11 +10,12 @@ from pathlib import Path
 from typing import Any
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
-from racktool.core.analyzer import analyze_workbook
-from racktool.core.identity import normalize_path
-from racktool.core.workbook import scan_workbook
+from racktool.core.analyzer import analyze_structure
+from racktool.core.identity import normalize_path, sha256_file
+from racktool.core.workbook import captured_workbook, scan_workbook
 from racktool.models.analysis import WorkbookAnalysis
 from racktool.models.workbook import WorkbookInfo
+from racktool.persistence.publication import publication_path, publish_staged
 
 _GUIDE = """RackTool 布局分析包（schema_version = 1）
 
@@ -114,8 +115,8 @@ def export_analysis_package(
     destination = output.expanduser()
     if not destination.suffix:
         destination = destination.with_suffix(".zip")
-    destination = destination.resolve()
-    if destination == source:
+    destination = publication_path(destination, overwrite=overwrite)
+    if destination.resolve() == source:
         raise ValueError("分析包不能覆盖源工作簿。")
     if destination.suffix.lower() != ".zip":
         raise ValueError("分析包必须使用 .zip 扩展名。")
@@ -124,25 +125,23 @@ def export_analysis_package(
     if not 0 <= review_threshold <= 1:
         raise ValueError("核对提示阈值必须在 0–1 之间。")
 
-    source_bytes = source.read_bytes()
-    # Structure, candidates and the optional source copy all describe the same bytes.
-    with tempfile.TemporaryDirectory(prefix="racktool-analysis-") as directory:
-        snapshot = Path(directory) / "source.xlsx"
-        snapshot.write_bytes(source_bytes)
+    with captured_workbook(source) as snapshot:
         structure = scan_workbook(snapshot)
-        analysis = analyze_workbook(snapshot)
+        analysis = analyze_structure(structure)
+        source_bytes = snapshot.read_bytes() if include_source else None
+        digest = hashlib.sha256(source_bytes).hexdigest() if source_bytes is not None else sha256_file(snapshot)
     members = {
         "workbook_structure.json": _json_bytes(structure.to_dict()),
         "analysis.json": _json_bytes(analysis.to_dict()),
         "review.json": _json_bytes(_review_summary(structure, analysis, review_threshold)),
         "README.txt": _GUIDE.encode(),
     }
-    if include_source:
+    if source_bytes is not None:
         members["source.xlsx"] = source_bytes
     members["manifest.json"] = _json_bytes({
         "schema_version": 1, "format": "racktool-analysis-package",
         "source": {
-            "name": source.name, "sha256": hashlib.sha256(source_bytes).hexdigest(),
+            "name": source.name, "sha256": digest,
             "included": include_source,
         },
         "privacy": {"contains_cell_values": True, "includes_hidden_sheets": True, "redacted": False},
@@ -166,7 +165,7 @@ def export_analysis_package(
                 entry.external_attr = 0o600 << 16
                 archive.writestr(entry, content)
         _validate_package(temporary, members)
-        os.replace(temporary, destination)
+        publish_staged(temporary, destination, overwrite=overwrite)
     finally:
         temporary.unlink(missing_ok=True)
     return destination

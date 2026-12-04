@@ -47,6 +47,42 @@ def _hints() -> dict[str, object]:
     }
 
 
+def test_layout_inspection_shares_parse_but_selects_each_sheet_independently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from racktool.core import workbook as scanner
+    from racktool.profiles import adaptation
+
+    source = tmp_path / "three-rooms.xlsx"
+    book = Workbook()
+    for i, title in enumerate(("Room C", "Room A", "Room B")):
+        sheet = book.active if i == 0 else book.create_sheet()
+        assert sheet is not None
+        sheet.title = title
+        sheet.merge_cells("A1:C1")
+        sheet["A1"] = "A01"
+        for unit in range(1, 13):
+            sheet.cell(unit + 1, 1, unit)
+            sheet.cell(unit + 1, 3, unit)
+        sheet["B2"] = title
+    book.save(source)
+    book.close()
+    from unittest.mock import Mock
+
+    opened = Mock(wraps=scanner.load_xlsx_workbook)
+    analyzed = Mock(wraps=adaptation.analyze_structure)
+    monkeypatch.setattr(scanner, "load_xlsx_workbook", opened)
+    monkeypatch.setattr(adaptation, "analyze_structure", analyzed)
+    report = inspect_layout(source)
+    assert opened.call_count == 1
+    assert analyzed.call_count == 2  # default geometry and one shared Profile geometry
+    for row in report["sheets"]:
+        proposal = row["profile_candidate"]
+        assert proposal["status"] == "ready_for_import"
+        assert proposal["dry_run"]["selected_sheets"] == (row["name"],)
+        assert [s["name"] for s in proposal["selected_analysis"]["sheets"]] == [row["name"]]
+
+
 def test_unknown_fixed_layout_proposal_import_and_rescan(tmp_path: Path) -> None:
     source = tmp_path / "unknown.xlsx"
     _workbook(source)

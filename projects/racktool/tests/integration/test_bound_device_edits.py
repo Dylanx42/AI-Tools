@@ -331,7 +331,8 @@ def test_expected_sha256_import_uses_snapshot_and_binds_real_source(tmp_path):
 
 
 @pytest.mark.parametrize("existing", [False, True])
-def test_expected_sha256_import_source_race_restores_database(tmp_path, monkeypatch, existing):
+@pytest.mark.parametrize("use_reviewed_hash", [False, True])
+def test_import_source_race_restores_database(tmp_path, monkeypatch, existing, use_reviewed_hash):
     from racktool.core import service
     from racktool.core.identity import sha256_file
     source, previous_db, _, _, _, _ = _setup(tmp_path)
@@ -344,12 +345,31 @@ def test_expected_sha256_import_source_race_restores_database(tmp_path, monkeypa
         source.write_bytes(source.read_bytes() + b"external-update")
     monkeypatch.setattr(service, "save_project", external_change)
     with pytest.raises(ValueError, match="changed during"):
-        import_project(source, database, expected_sha256=digest)
+        import_project(source, database, expected_sha256=digest if use_reviewed_hash else None)
     if existing:
         assert database.read_bytes() == original_database
     else:
         assert not database.exists()
     assert source.read_bytes().endswith(b"external-update")
+
+
+def test_rescan_source_change_during_persistence_restores_saved_project(tmp_path, monkeypatch):
+    from racktool.core import service
+
+    source, database, project, *_ = _setup(tmp_path)
+    previous = database.read_bytes()
+    save = service.save_project
+
+    def change_source(path, candidate):
+        save(path, candidate)
+        source.write_bytes(source.read_bytes() + b"another-editor")
+
+    monkeypatch.setattr(service, "save_project", change_source)
+    with pytest.raises(ValueError, match="changed while persisting the rescan"):
+        service.rescan_project(source, database)
+    assert database.read_bytes() == previous
+    assert service.load_project_state(database) == project
+    assert source.read_bytes().endswith(b"another-editor")
 
 
 @pytest.mark.parametrize("guarded", [False, True])

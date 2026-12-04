@@ -21,7 +21,7 @@ from racktool.models.analysis import (
     UAxisCandidate,
     WorkbookAnalysis,
 )
-from racktool.models.workbook import SheetInfo
+from racktool.models.workbook import CellInfo, SheetInfo, WorkbookInfo
 
 _U_LABEL = re.compile(r"^0*([1-9]\d*)[UuＵｕ]$")
 
@@ -90,7 +90,9 @@ def _integer_u(value: Any) -> int | None:
         match = _U_LABEL.fullmatch(value.strip())
         if match is None:
             return None
-        return int(match.group(1))
+        digits = match.group(1)
+        # Preserve a run boundary for out-of-range labels without converting arbitrary text.
+        return int(digits) if len(digits) <= 3 else 1000
     return None
 
 
@@ -145,6 +147,8 @@ def detect_u_axes(
     direction: AxisDirection | None = None,
 ) -> list[UAxisCandidate]:
     """Find contiguous vertical integer sequences without assuming a fixed rack height."""
+    if min_length < 2:
+        raise ValueError("min_length must be at least 2")
     if max_missing_rows not in {0, 1}:
         raise ValueError("max_missing_rows must be 0 or 1")
     points_by_column: dict[int, list[tuple[int, int]]] = {}
@@ -205,7 +209,10 @@ def _same_axis(left: UAxisCandidate, right: UAxisCandidate) -> bool:
 
 def detect_racks(sheet: SheetInfo, axes: list[UAxisCandidate]) -> list[RackCandidate]:
     """Form rack candidates only when an axis has an adjacent merged title."""
-    regions = _merged_regions(sheet)
+    titles: dict[tuple[int, int], list[_MergedRegion]] = {}
+    for region in _merged_regions(sheet):
+        if region.max_col > region.min_col:
+            titles.setdefault((region.min_col, region.max_row), []).append(region)
     cells = {cell.coordinate: cell for cell in sheet.cells}
     axes_by_column: dict[int, list[UAxisCandidate]] = {}
     for axis in axes:
@@ -215,14 +222,7 @@ def detect_racks(sheet: SheetInfo, axes: list[UAxisCandidate]) -> list[RackCandi
     for left_axis in axes:
         if left_axis.min_u != 1:
             continue
-        title_regions = [
-            region
-            for region in regions
-            if region.min_col == left_axis.column_index
-            and region.max_col > region.min_col
-            and region.max_row == left_axis.start_row - 1
-        ]
-        for title_region in title_regions:
+        for title_region in titles.get((left_axis.column_index, left_axis.start_row - 1), []):
             title_coordinate = f"{get_column_letter(title_region.min_col)}{title_region.min_row}"
             title_cell = cells.get(title_coordinate)
             if title_cell is None or not isinstance(title_cell.value, str):
@@ -369,49 +369,45 @@ def _coordinate_rack(
     return rack, device_region
 
 
-def _source_region(
-    regions: list[_MergedRegion], rack: RackCandidate, row: int, column: int
-) -> _MergedRegion | None:
-    return next(
-        (
-            region
-            for region in regions
-            if region.contains(row, column)
-            and region.min_row >= rack.start_row
-            and region.max_row <= rack.end_row
-            and region.min_col in rack.device_columns
-            and region.max_col in rack.device_columns
-        ),
-        None,
-    )
-
-
 def detect_devices(
     sheet: SheetInfo,
     racks: list[RackCandidate],
     device_areas: dict[str, _MergedRegion] | None = None,
 ) -> tuple[list[DeviceCandidate], list[PlacementCandidate]]:
     """Extract text-bearing device candidates from each detected rack's device area."""
-    regions = _merged_regions(sheet)
     devices: list[DeviceCandidate] = []
     placements: list[PlacementCandidate] = []
+    if not racks:
+        return devices, placements
+    cells_by_column: dict[int, list[tuple[int, int, int, CellInfo]]] = {}
+    for index, cell in enumerate(sheet.cells):
+        if cell.value is not None:
+            row, column = coordinate_to_tuple(cell.coordinate)
+            cells_by_column.setdefault(column, []).append((index, row, column, cell))
+    regions_by_column: dict[int, list[tuple[int, _MergedRegion]]] = {}
+    for index, merged in enumerate(_merged_regions(sheet)):
+        regions_by_column.setdefault(merged.min_col, []).append((index, merged))
     for rack in racks:
         device_area = (device_areas or {}).get(rack.candidate_id)
         row_to_u = {row: u for u, row in rack.u_to_row.items()}
-        for cell in sheet.cells:
-            row, column = coordinate_to_tuple(cell.coordinate)
-            if cell.value is None:
-                continue
+        columns = set(rack.device_columns)
+        # Preserve merge precedence and device order across multiple lanes.
+        eligible = (
+            (index, merged)
+            for col in columns for index, merged in regions_by_column.get(col, [])
+            if rack.start_row <= merged.min_row and merged.max_row <= rack.end_row
+            and merged.max_col in columns
+        )
+        regions = [merged for _, merged in sorted(eligible, key=lambda item: item[0])]
+        candidates = (
+            item for col in columns for item in cells_by_column.get(col, [])
+            if rack.start_row <= item[1] <= rack.end_row
+        )
+        for _, row, column, cell in sorted(candidates):
             display_text = str(cell.value)
-            if (
-                column not in rack.device_columns
-                or row < rack.start_row
-                or row > rack.end_row
-                or (device_area is not None and not device_area.contains(row, column))
-                or not display_text.strip()
-            ):
+            if not display_text.strip() or (device_area and not device_area.contains(row, column)):
                 continue
-            region = _source_region(regions, rack, row, column)
+            region = next((item for item in regions if item.contains(row, column)), None)
             min_row = region.min_row if region is not None else row
             max_row = region.max_row if region is not None else row
             if min_row not in row_to_u or max_row not in row_to_u:
@@ -582,7 +578,11 @@ def analyze_sheet(sheet: SheetInfo, options: AnalysisOptions | None = None) -> S
 
 def analyze_workbook(path: Path, options: AnalysisOptions | None = None) -> WorkbookAnalysis:
     """Analyze XLSX structure into explainable candidates without modifying the workbook."""
-    workbook = scan_workbook(path)
+    return analyze_structure(scan_workbook(path), options)
+
+
+def analyze_structure(workbook: WorkbookInfo, options: AnalysisOptions | None = None) -> WorkbookAnalysis:
+    """Analyze the scanner snapshot already used to describe this workbook."""
     return WorkbookAnalysis(
         format=workbook.format,
         sheets=[analyze_sheet(sheet, options) for sheet in workbook.sheets],

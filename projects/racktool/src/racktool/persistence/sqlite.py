@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -73,10 +74,27 @@ def _dump(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
 
 
-def _load(raw: str) -> dict[str, Any]:
-    payload = json.loads(raw)
+_decode_json_value = json.JSONDecoder().raw_decode
+
+
+def _load(raw: str | bytes) -> dict[str, Any]:
+    # Our writer emits one complete object per row. Keep json.loads semantics
+    # for legacy encodings, whitespace, and any content after that object.
+    if isinstance(raw, str) and raw.startswith("{") and raw.endswith("}"):
+        payload, end = _decode_json_value(raw)
+        if end != len(raw):
+            payload = json.loads(raw)
+    else:
+        payload = json.loads(raw)
     if not isinstance(payload, dict):
         raise TypeError("Persisted payload must be an object")
+    return payload
+
+
+def _entity_payload(raw: str, key: str, row_id: str) -> dict[str, Any]:
+    payload = _load(raw)
+    if payload.get(key) != row_id:
+        raise ValueError(f"SQLite project {key} does not match its stored primary key")
     return payload
 
 
@@ -266,9 +284,10 @@ def load_project(path: Path) -> RackProject:
     project_path = normalize_path(path)
     if not project_path.is_file():
         raise FileNotFoundError(project_path)
-    connection = _connect_readonly(project_path)
-    try:
-        project_row = connection.execute(
+    # An exception traceback can retain the active row iterator. Finalize its
+    # statement before closing SQLite so Windows can remove a rejected backup.
+    with closing(_connect_readonly(project_path)) as connection, closing(connection.cursor()) as cursor:
+        project_row = cursor.execute(
             """
             SELECT project_id, source_workbook, workbook_fingerprint, layout_fingerprint,
                    profile_id, metadata_json
@@ -286,36 +305,36 @@ def load_project(path: Path) -> RackProject:
             metadata_json,
         ) = project_row[0]
         racks = [
-            _rack(_load(payload))
-            for (_, payload,) in connection.execute(
+            _rack(_entity_payload(payload, "rack_id", rack_id))
+            for rack_id, payload in cursor.execute(
                 "SELECT rack_id, payload_json FROM racks WHERE project_id = ? ORDER BY rack_id",
                 (project_id,),
             )
         ]
         devices = [
-            _device(_load(payload))
-            for (_, payload,) in connection.execute(
+            _device(_entity_payload(payload, "device_id", device_id))
+            for device_id, payload in cursor.execute(
                 "SELECT device_id, payload_json FROM devices WHERE project_id = ? ORDER BY device_id",
                 (project_id,),
             )
         ]
         placements = [
-            _placement(_load(payload))
-            for (_, payload,) in connection.execute(
+            _placement(_entity_payload(payload, "placement_id", placement_id))
+            for placement_id, payload in cursor.execute(
                 "SELECT placement_id, payload_json FROM placements WHERE project_id = ? ORDER BY placement_id",
                 (project_id,),
             )
         ]
         mappings = [
-            _mapping(_load(payload))
-            for (_, payload,) in connection.execute(
+            _mapping(_entity_payload(payload, "mapping_id", mapping_id))
+            for mapping_id, payload in cursor.execute(
                 "SELECT mapping_id, payload_json FROM mappings WHERE project_id = ? ORDER BY mapping_id",
                 (project_id,),
             )
         ]
         conflicts = [
             _conflict(_load(payload))
-            for (_, payload,) in connection.execute(
+            for (_, payload,) in cursor.execute(
                 "SELECT conflict_index, payload_json FROM conflicts WHERE project_id = ? ORDER BY conflict_index",
                 (project_id,),
             )
@@ -345,8 +364,6 @@ def load_project(path: Path) -> RackProject:
         load_stored_profile(project.profile_id, project.metadata)
         _validate_references(project)
         return project
-    finally:
-        connection.close()
 
 
 def _validate_references(project: RackProject) -> None:

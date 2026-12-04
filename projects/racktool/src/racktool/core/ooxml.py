@@ -23,16 +23,6 @@ def _member_name(name: str) -> str:
     return name.replace("\\", "/")
 
 
-def _local_name(tag: str) -> str:
-    return tag.rsplit("}", 1)[-1]
-
-
-def _namespace(tag: str) -> str | None:
-    if not tag.startswith("{") or "}" not in tag:
-        return None
-    return tag[1:].split("}", 1)[0]
-
-
 def _normalize_empty_fills(styles_xml: bytes) -> bytes | None:
     """Treat an empty OOXML fill as the semantically equivalent no-fill pattern.
 
@@ -43,23 +33,22 @@ def _normalize_empty_fills(styles_xml: bytes) -> bytes | None:
     """
 
     root = ElementTree.fromstring(styles_xml)
-    fills = next((item for item in root if _local_name(item.tag) == "fills"), None)
+    namespace = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    if root.tag != f"{{{namespace}}}styleSheet":
+        return None
+    fills = root.find(f"{{{namespace}}}fills")
     if fills is None:
         return None
 
-    namespace = _namespace(fills.tag)
-    pattern_tag = f"{{{namespace}}}patternFill" if namespace else "patternFill"
     changed = False
-    for fill in fills:
-        if _local_name(fill.tag) != "fill" or len(fill):
+    for fill in fills.findall(f"{{{namespace}}}fill"):
+        if len(fill):
             continue
-        ElementTree.SubElement(fill, pattern_tag, {"patternType": "none"})
+        ElementTree.SubElement(fill, f"{{{namespace}}}patternFill", {"patternType": "none"})
         changed = True
 
     if not changed:
         return None
-    if namespace:
-        ElementTree.register_namespace("", namespace)
     return cast(
         bytes,
         ElementTree.tostring(root, encoding="utf-8", xml_declaration=True),
@@ -70,38 +59,26 @@ def _normalized_package(path: Path) -> BytesIO | None:
     with ZipFile(path) as source:
         members = source.infolist()
         names = [_member_name(info.filename) for info in members]
-        needs_separator_normalization = any(
-            info.filename != normalized
-            for info, normalized in zip(members, names, strict=True)
-        )
-        try:
-            styles_name = next(
-                info.filename
-                for info, normalized in zip(members, names, strict=True)
-                if normalized == _STYLES_PART
-            )
-        except StopIteration:
-            styles_name = None
+        if len(names) != len(set(names)):
+            raise ValueError("XLSX contains duplicate package parts")
+        parts = dict(zip(names, members, strict=True))
+        styles = parts.get(_STYLES_PART)
         normalized_styles = (
-            _normalize_empty_fills(source.read(styles_name))
-            if styles_name is not None
+            _normalize_empty_fills(source.read(styles))
+            if styles is not None
             else None
         )
-        if normalized_styles is None and not needs_separator_normalization:
+        if normalized_styles is None and all(name == part.filename for name, part in parts.items()):
             return None
 
-        seen: set[str] = set()
         output = BytesIO()
         with ZipFile(output, "w") as target:
             target.comment = source.comment
-            for member, normalized_name in zip(members, names, strict=True):
-                if normalized_name in seen:
-                    continue
-                seen.add(normalized_name)
+            for normalized_name, member in parts.items():
                 payload = (
                     normalized_styles
                     if normalized_styles is not None and normalized_name == _STYLES_PART
-                    else source.read(member.filename)
+                    else source.read(member)
                 )
                 member.filename = normalized_name
                 target.writestr(member, payload)

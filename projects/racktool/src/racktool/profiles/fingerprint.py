@@ -6,29 +6,10 @@ from pathlib import Path
 from typing import Any
 
 from racktool.core.analyzer import analyze_workbook
-from racktool.core.workbook import scan_workbook
+from racktool.core.identity import sha256_file
+from racktool.core.workbook import captured_workbook, scan_workbook
 from racktool.models.analysis import SheetAnalysis, WorkbookAnalysis
 from racktool.profiles.schema import WorkbookFingerprint
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _pairing(sheet: SheetAnalysis) -> str:
-    paired = sum(1 for rack in sheet.racks if rack.right_axis_column is not None)
-    edge = sum(1 for rack in sheet.racks if rack.right_axis_column is None)
-    if paired and edge:
-        return "mixed"
-    if paired:
-        return "paired"
-    if edge:
-        return "single_axis_edge"
-    return "none"
 
 
 def _sheet_features(sheet: SheetAnalysis) -> dict[str, Any]:
@@ -40,7 +21,7 @@ def _sheet_features(sheet: SheetAnalysis) -> dict[str, Any]:
         "rack_count": len(sheet.racks),
         "rack_heights": heights,
         "u_directions": directions,
-        "pairing": _pairing(sheet),
+        "pairing": sheet.axis_pairing,
         "u_axes": [
             {
                 "column_index": axis.column_index,
@@ -102,18 +83,28 @@ def _layout_payload(analysis: WorkbookAnalysis) -> dict[str, Any]:
 
 
 def fingerprint_workbook(
-    path: Path, analysis: WorkbookAnalysis | None = None
+    path: Path, analysis: WorkbookAnalysis | None = None, *, expected_sha256: str | None = None,
 ) -> WorkbookFingerprint:
+    """A cached/custom analysis is reusable when its input digest is supplied."""
     workbook_path = path.expanduser()
-    if analysis is None:
-        analysis = analyze_workbook(workbook_path)
-    else:
-        scan_workbook(workbook_path)
+    with captured_workbook(workbook_path) as snapshot:
+        digest = sha256_file(snapshot)
+        if expected_sha256 is not None and expected_sha256 != digest:
+            raise ValueError("Analysis SHA256 does not match the current workbook")
+        if analysis is None or expected_sha256 is None:
+            analysis = analyze_workbook(snapshot)
+        else:
+            scan_workbook(snapshot)
+        return fingerprint_analysis(digest, analysis)
+
+
+def fingerprint_analysis(digest: str, analysis: WorkbookAnalysis) -> WorkbookFingerprint:
+    """Fingerprint an analysis calculated from the specified source bytes."""
     payload = _layout_payload(analysis)
     encoded = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return WorkbookFingerprint(
         schema_version=1,
-        workbook_sha256=_sha256(workbook_path),
+        workbook_sha256=digest,
         layout_sha256=hashlib.sha256(encoded.encode("utf-8")).hexdigest(),
         features=payload,
     )

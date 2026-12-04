@@ -6,7 +6,6 @@ never embed device text, and cannot mutate/import business workbooks themselves.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import tempfile
@@ -17,10 +16,11 @@ from typing import Any
 
 import yaml
 
-from racktool.core.analyzer import analyze_workbook
-from racktool.core.workbook import scan_workbook
-from racktool.models.analysis import SheetAnalysis
-from racktool.profiles.apply import analyze_profiled_workbook, apply_profile
+from racktool.core.analyzer import AnalysisOptions, analyze_structure
+from racktool.core.identity import sha256_file
+from racktool.core.workbook import captured_workbook, scan_workbook
+from racktool.models.analysis import SheetAnalysis, WorkbookAnalysis
+from racktool.profiles.apply import analysis_options, evaluate_profile, filter_analysis
 from racktool.profiles.loader import load_profile, validate_profile_data
 from racktool.profiles.schema import LayoutProfile, ProfileError
 from racktool.profiles.storage import canonical_profile_payload, profile_payload_sha256
@@ -31,14 +31,11 @@ def _snapshot(workbook: Path, expected_sha256: str | None) -> Iterator[tuple[Pat
     source = workbook.expanduser().resolve()
     if source.suffix.lower() != ".xlsx":
         raise ProfileError("Layout adaptation only supports .xlsx files")
-    content = source.read_bytes()
-    digest = hashlib.sha256(content).hexdigest()
-    if expected_sha256 is not None and expected_sha256 != digest:
-        raise ProfileError("Source SHA256 changed; inspect the current workbook before adapting")
-    with tempfile.TemporaryDirectory(prefix="racktool-layout-") as directory:
-        path = Path(directory) / "source.xlsx"
-        path.write_bytes(content)
-        yield path, digest
+    with captured_workbook(source) as snapshot:
+        digest = sha256_file(snapshot)
+        if expected_sha256 is not None and expected_sha256 != digest:
+            raise ProfileError("Source SHA256 changed; inspect the current workbook before adapting")
+        yield snapshot, digest
 
 
 def _uncertainty(sheet: SheetAnalysis, threshold: float = 0.8) -> list[str]:
@@ -79,8 +76,7 @@ def _structural_profile(sheet: SheetAnalysis, profile_id: str) -> LayoutProfile:
     if not sheet.racks:
         raise ProfileError("No rack candidates: supply the complete fixed-coordinate hints")
     payload = _base_payload(profile_id, sheet.name)
-    paired = [rack.right_axis_column is not None for rack in sheet.racks]
-    pairing = "paired" if all(paired) else "mixed" if any(paired) else "single_axis_edge"
+    pairing = sheet.axis_pairing
     directions = {rack.direction for rack in sheet.racks}
     payload["u_axis"].update({
         "pairing": pairing, "direction": next(iter(directions)) if len(directions) == 1 else "any",
@@ -90,12 +86,14 @@ def _structural_profile(sheet: SheetAnalysis, profile_id: str) -> LayoutProfile:
     return validate_profile_data(payload)
 
 
-def _checked(snapshot: Path, digest: str, profile: LayoutProfile) -> dict[str, Any]:
-    application = apply_profile(snapshot, profile, dry_run=True)
+def _checked(analysis: WorkbookAnalysis, digest: str, profile: LayoutProfile) -> dict[str, Any]:
+    filtered = filter_analysis(analysis, profile)
+    application = evaluate_profile(profile, analysis, filtered, digest)
     uncertainty: list[str] = []
     selected_analysis: dict[str, Any] | None = None
     if application.status == "applied":
-        selected = analyze_profiled_workbook(snapshot, profile)
+        names = set(application.selected_sheets)
+        selected = WorkbookAnalysis(filtered.format, [sheet for sheet in filtered.sheets if sheet.name in names])
         selected_analysis = selected.to_dict()
         for sheet in selected.sheets:
             uncertainty.extend(f"{sheet.name}: {reason}" for reason in _uncertainty(sheet))
@@ -128,15 +126,15 @@ def inspect_layout(workbook: Path, *, expected_sha256: str | None = None) -> dic
     """Return per-sheet evidence and reusable profile candidates; never auto-select."""
     with _snapshot(workbook, expected_sha256) as (snapshot, digest):
         structure = scan_workbook(snapshot)
-        analysis = analyze_workbook(snapshot)
+        analysis = analyze_structure(structure)
         info = {sheet.name: sheet for sheet in structure.sheets}
+        # Profiles with identical geometry share the parse, but match independently by sheet name.
+        groups: dict[AnalysisOptions, list[tuple[int, LayoutProfile]]] = {}
         sheets: list[dict[str, Any]] = []
         for index, sheet in enumerate(analysis.sheets, 1):
-            proposal: dict[str, Any] | None = None
             if sheet.racks:
                 profile = _structural_profile(sheet, f"layout-sheet-{index}")
-                proposal = _checked(snapshot, digest, profile)
-                proposal["profile"] = canonical_profile_payload(profile)
+                groups.setdefault(analysis_options(profile), []).append((index - 1, profile))
             sheets.append({
                 "name": sheet.name, "state": info[sheet.name].state,
                 "used_range": info[sheet.name].used_range,
@@ -144,8 +142,14 @@ def inspect_layout(workbook: Path, *, expected_sha256: str | None = None) -> dic
                 "racks": [rack.to_dict() for rack in sheet.racks],
                 "devices": [device.to_dict() for device in sheet.devices],
                 "issues": [issue.to_dict() for issue in sheet.issues],
-                "review_reasons": _uncertainty(sheet), "profile_candidate": proposal,
+                "review_reasons": _uncertainty(sheet), "profile_candidate": None,
             })
+        for options, group in groups.items():
+            profiled = analysis if options == AnalysisOptions() else analyze_structure(structure, options)
+            for position, profile in group:
+                proposal = _checked(profiled, digest, profile)
+                proposal["profile"] = canonical_profile_payload(profile)
+                sheets[position]["profile_candidate"] = proposal
         return {
             "schema_version": 1, "status": "review_required", "source_sha256": digest,
             "human_confirmation_required": True, "sheets": sheets,
@@ -176,7 +180,8 @@ def propose_layout(
     if destination.exists():
         raise FileExistsError("Profile destination exists; use a new filename")
     with _snapshot(workbook, expected_sha256) as (snapshot, digest):
-        sheets = {sheet.name: sheet for sheet in analyze_workbook(snapshot).sheets}
+        structure = scan_workbook(snapshot)
+        sheets = {sheet.name: sheet for sheet in analyze_structure(structure).sheets}
         if sheet_name not in sheets:
             raise ProfileError("Requested room worksheet does not exist")
         if hints:
@@ -202,7 +207,8 @@ def propose_layout(
         temporary.write_text(yaml.safe_dump(
             canonical_profile_payload(profile), allow_unicode=True, sort_keys=False,
         ), encoding="utf-8")
-        result = _checked(snapshot, digest, load_profile(temporary))
+        profile = load_profile(temporary)
+        result = _checked(analyze_structure(structure, analysis_options(profile)), digest, profile)
         destination.parent.mkdir(parents=True, exist_ok=True)
         descriptor, name = tempfile.mkstemp(prefix=".layout-", suffix=".yaml", dir=destination.parent)
         os.close(descriptor)
@@ -224,4 +230,5 @@ def check_layout(
     """Validate/reload YAML and re-evaluate matches against one source snapshot."""
     profile = load_profile(profile_path)
     with _snapshot(workbook, expected_sha256) as (snapshot, digest):
-        return _checked(snapshot, digest, profile)
+        analysis = analyze_structure(scan_workbook(snapshot), analysis_options(profile))
+        return _checked(analysis, digest, profile)

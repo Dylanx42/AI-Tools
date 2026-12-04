@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 from typing import Any
 
+from racktool.cli import print_json
 from racktool.core.position_table import apply_position_table, preview_position_table
 
 
@@ -25,10 +25,10 @@ def register_position_cli(subparsers: argparse._SubParsersAction[Any]) -> None:
 def handle_position_cli(args: argparse.Namespace) -> int:
     if args.position_command == "preview":
         plan = preview_position_table(args.database, args.workbook, args.sheet)
-        print(json.dumps(plan.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+        print_json(plan.to_dict())
         return 0 if plan.accepted else 2
     result = apply_position_table(
         args.database, args.workbook, args.sheet, expected_preview_token=args.token,
     )
-    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+    print_json(result.to_dict())
     return 0 if result.status in {"applied", "unchanged"} else 2

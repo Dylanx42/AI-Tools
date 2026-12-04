@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import argparse
-import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from racktool.cli import print_json
 from racktool.cli.conversation_cli import handle_conversation_cli, register_conversation_cli
 from racktool.cli.layout_cli import handle_layout_cli, register_layout_cli
 from racktool.cli.position_cli import handle_position_cli, register_position_cli
@@ -133,35 +133,23 @@ def build_parser() -> argparse.ArgumentParser:
     sync_parser = subparsers.add_parser("sync", help="plan or apply a safe workbook write-back")
     sync_subparsers = sync_parser.add_subparsers(dest="sync_command", required=True)
     bound_edit = sync_subparsers.add_parser("edit", help="safely resize, move, or rename a bound device")
-    bound_edit.add_argument("workbook", type=Path)
-    bound_edit.add_argument("database", type=Path)
-    bound_edit.add_argument("device_id")
-    bound_edit.add_argument("rack_id")
-    bound_edit.add_argument("start_u", type=int)
-    bound_edit.add_argument("end_u", type=int)
+    add_sync = sync_subparsers.add_parser("add-device", help="plan or safely add a device to a bound XLSX")
+    rename_sync = sync_subparsers.add_parser("rename", help="plan or safely edit device text in a bound XLSX")
+    move_parser = sync_subparsers.add_parser("move", help="move a device to a rack/U range")
+    for command in (bound_edit, add_sync, rename_sync, move_parser):
+        command.add_argument("workbook", type=Path)
+        command.add_argument("database", type=Path)
+    for command in (bound_edit, rename_sync, move_parser):
+        command.add_argument("device_id")
+    for command in (bound_edit, add_sync, move_parser):
+        command.add_argument("rack_id")
+        command.add_argument("start_u", type=int)
+        command.add_argument("end_u", type=int)
     bound_edit.add_argument("--text", help="optional literal replacement text")
     bound_edit.add_argument("--commit", action="store_true")
-    add_sync = sync_subparsers.add_parser("add-device", help="plan or safely add a device to a bound XLSX")
-    add_sync.add_argument("workbook", type=Path)
-    add_sync.add_argument("database", type=Path)
-    add_sync.add_argument("rack_id")
-    add_sync.add_argument("start_u", type=int)
-    add_sync.add_argument("end_u", type=int)
-    add_sync.add_argument("--text", required=True)
-    add_sync.add_argument("--commit", action="store_true", help="commit after backups and validation")
-    rename_sync = sync_subparsers.add_parser("rename", help="plan or safely edit device text in a bound XLSX")
-    rename_sync.add_argument("workbook", type=Path)
-    rename_sync.add_argument("database", type=Path)
-    rename_sync.add_argument("device_id")
-    rename_sync.add_argument("--text", required=True)
-    rename_sync.add_argument("--commit", action="store_true", help="commit after backups and validation")
-    move_parser = sync_subparsers.add_parser("move", help="move a device to a rack/U range")
-    move_parser.add_argument("workbook", type=Path)
-    move_parser.add_argument("database", type=Path)
-    move_parser.add_argument("device_id")
-    move_parser.add_argument("rack_id")
-    move_parser.add_argument("start_u", type=int)
-    move_parser.add_argument("end_u", type=int)
+    for command in (add_sync, rename_sync):
+        command.add_argument("--text", required=True)
+        command.add_argument("--commit", action="store_true", help="commit after backups and validation")
     move_parser.add_argument(
         "--commit",
         action="store_true",
@@ -203,15 +191,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return handle_position_cli(args)
         if args.command == "inspect":
             scan_result = scan_workbook(args.workbook)
-            print(json.dumps(scan_result.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+            print_json(scan_result.to_dict())
             return 0
         if args.command == "analyze":
             analysis_result = analyze_workbook(args.workbook)
-            print(
-                json.dumps(
-                    analysis_result.to_dict(), ensure_ascii=False, indent=2, sort_keys=True
-                )
-            )
+            print_json(analysis_result.to_dict())
             return 0
         if args.command == "profile":
             return _profile_command(args)
@@ -219,10 +203,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             output = export_analysis_package(
                 args.workbook, args.output, include_source=args.include_source, overwrite=args.force,
             )
-            print(json.dumps({
-                "status": "exported", "output": str(output),
-                "source_included": args.include_source, "redacted": False,
-            }, ensure_ascii=False, indent=2, sort_keys=True))
+            print_json({
+                "status": "exported",
+                "output": str(output),
+                "source_included": args.include_source,
+                "redacted": False,
+            })
             return 0
         if args.command == "project":
             return _project_command(args)
@@ -231,14 +217,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.command == "export":
             project = load_project_state(args.database)
             output = export_project_workbook(project, args.output, overwrite=args.force, layout=args.layout)
-            print(
-                json.dumps(
-                    {"status": "exported", "output": str(output)},
-                    ensure_ascii=False,
-                    indent=2,
-                    sort_keys=True,
-                )
-            )
+            print_json({"status": "exported", "output": str(output)})
             return 0
         if args.command == "gui":
             from racktool.gui.window import launch
@@ -250,31 +229,16 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 def _profile_command(args: argparse.Namespace) -> int:
-    if args.profile_command == "validate":
-        profile = load_profile(args.profile)
-        print(json.dumps(profile.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
-        return 0
     if args.profile_command == "fingerprint":
-        print(
-            json.dumps(
-                fingerprint_workbook(args.workbook).to_dict(),
-                ensure_ascii=False,
-                indent=2,
-                sort_keys=True,
-            )
-        )
+        print_json(fingerprint_workbook(args.workbook).to_dict())
         return 0
     profile = load_profile(args.profile)
+    if args.profile_command == "validate":
+        print_json(profile.to_dict())
+        return 0
     if args.profile_command == "match":
         analysis = analyze_workbook(args.workbook)
-        print(
-            json.dumps(
-                select_profile(profile, analysis).to_dict(),
-                ensure_ascii=False,
-                indent=2,
-                sort_keys=True,
-            )
-        )
+        print_json(select_profile(profile, analysis).to_dict())
         return 0
     if args.profile_command == "apply":
         result = apply_profile(
@@ -283,29 +247,26 @@ def _profile_command(args: argparse.Namespace) -> int:
             dry_run=not args.commit,
             force=args.force,
         )
-        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+        print_json(result.to_dict())
         return 0 if result.status == "applied" else 2
     return 1
 
 
 def _project_command(args: argparse.Namespace) -> int:
-    if args.project_command in {"create", "show", "add-rack", "add-device", "edit-device"}:
-        if args.project_command == "create":
-            project = create_draft_project(args.database, args.count, args.height)
-        elif args.project_command == "show":
-            project = load_project_state(args.database)
-        elif args.project_command == "add-rack":
-            project = add_draft_rack(args.database, args.name, height_u=args.height, row=args.row)
-        elif args.project_command == "add-device":
-            project = add_draft_device(args.database, args.rack, args.start_u, args.end_u, args.text)
-        else:
-            project = edit_draft_device(
-                args.database, args.device_id, display_text=args.text,
-                rack_reference=args.rack, start_u=args.start_u, end_u=args.end_u,
-            )
-        print(json.dumps(project.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
-        return 0
-    if args.project_command == "import":
+    if args.project_command == "create":
+        project = create_draft_project(args.database, args.count, args.height)
+    elif args.project_command == "show":
+        project = load_project_state(args.database)
+    elif args.project_command == "add-rack":
+        project = add_draft_rack(args.database, args.name, height_u=args.height, row=args.row)
+    elif args.project_command == "add-device":
+        project = add_draft_device(args.database, args.rack, args.start_u, args.end_u, args.text)
+    elif args.project_command == "edit-device":
+        project = edit_draft_device(
+            args.database, args.device_id, display_text=args.text,
+            rack_reference=args.rack, start_u=args.start_u, end_u=args.end_u,
+        )
+    elif args.project_command == "import":
         profile = load_profile(args.profile) if args.profile is not None else None
         project = import_project(
             args.workbook,
@@ -313,13 +274,14 @@ def _project_command(args: argparse.Namespace) -> int:
             profile=profile,
             expected_sha256=args.expected_sha256,
         )
-        print(json.dumps(project.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
-        return 0
-    if args.project_command == "rescan":
+    elif args.project_command == "rescan":
         result = rescan_project(args.workbook, args.database)
-        print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+        print_json(result.to_dict())
         return 0 if result.accepted else 2
-    return 1
+    else:
+        return 1
+    print_json(project.to_dict())
+    return 0
 
 
 def _sync_command(args: argparse.Namespace) -> int:
@@ -342,10 +304,10 @@ def _sync_command(args: argparse.Namespace) -> int:
     else:
         return 1
     if not args.commit:
-        print(json.dumps(plan.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+        print_json(plan.to_dict())
         return 0 if not plan.conflicts else 2
     result = commit_write_plan(args.workbook, args.database, plan)
-    print(json.dumps(result.to_dict(), ensure_ascii=False, indent=2, sort_keys=True))
+    print_json(result.to_dict())
     return 0 if result.status == "applied" else 2
 
 

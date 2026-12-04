@@ -3,9 +3,11 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from racktool.models.record import Record
+
 
 @dataclass(frozen=True, slots=True)
-class CellRange:
+class CellRange(Record):
     min_row: int
     max_row: int
     min_col: int
@@ -18,12 +20,9 @@ class CellRange:
         if self.max_row < self.min_row or self.max_col < self.min_col:
             raise ValueError("Cell range bounds are inverted")
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class Rack:
+class Rack(Record):
     rack_id: str
     rack_name: str
     height_u: int
@@ -47,21 +46,15 @@ class Rack:
         if self.status not in {"active", "missing"}:
             raise ValueError(f"Unsupported rack status: {self.status}")
 
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
-
 
 @dataclass(frozen=True, slots=True)
-class Device:
+class Device(Record):
     device_id: str
     display_text: str
     canonical_name: str | None = None
     attributes: dict[str, Any] = field(default_factory=dict)
     confidence: float | None = None
     style_signature: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
 
 @dataclass(frozen=True, slots=True)
