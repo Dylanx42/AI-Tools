@@ -12,7 +12,7 @@ RackTool 是一个跨平台、离线优先的 Excel 机柜管理工具。它最�
 本机接管、源码基线与待验收项见 [2026-10-26 本地接管记录](docs/updates/2026-10-26-local-takeover.md)。
 纯改名入口统一与结构化拒绝信息见 [2026-10-26 修复记录](docs/updates/2026-10-26-rename-consistency.md)；
 该记录的合成回归不代替真实图和 Excel/WPS 验收。
-包含该修复的独立包版本为 `2026.10.28.1`；发布来源、验证范围与更新边界见
+该修复首次随独立包发布，版本为 `2026.10.28.1`；发布来源、验证范围与更新边界见
 [2026-10-28 Skill 发布记录](docs/updates/2026-10-28-skill-release.md)。安装继续使用正式 Release 完整包。
 2026-10-30 已用该正式包完成本机 Codex 实际调用和独立新会话恢复的合成验收：同一 SQLite
 继续提交待办计划及后续编辑，身份保持；详见 [验收记录](docs/updates/2026-10-30-agent-recovery-acceptance.md)。
@@ -27,6 +27,7 @@ AI 负责理解、唯一定位和调用 CLI，RackCore 继续负责确定性解�
 推荐安装版本化独立包：其中包含 RackCore、CLI、Profile 和固定版本纯 Python 依赖，
 **本地使用/验收不需要克隆整个 AI-Tools 仓库，也不需要 pip 安装或 Qt**，但仍需 Python 3.11+。
 之前的未带版本会话 ZIP 只有说明；正式 Release 的 `RackTool-Skill.zip` 则含 Core 与依赖。
+当前正式版本为 [RackTool Skill 2026.12.04.1](https://github.com/Dylanx42/AI-Tools/releases/tag/racktool-skill-v2026.12.04.1)，包含 PR #38 的性能与正确性修复。
 普通安装从[安装说明](skills/racktool/INSTALL.md)所列发布链接下载，不拉源码、不在本机构建。
 
 - [Codex / WorkBuddy / TRAE 安装、更新和回滚](skills/racktool/INSTALL.md)
