@@ -27,7 +27,7 @@ python3 scripts/visio.py probe --vm "$VM_NAME"
 
 读已保存的旧图使用 `render --saved-copy`。Windows 在独立 Visio 进程中打开只读副本，监督导出并按启动时取得的句柄回收进程。需要查看用户当前未保存的编辑时，使用普通 `render`。端口核对以原页和局部预览为据，只读清一端就记录这一端。业务方向需要图例、箭头或文字佐证。
 
-2026-12-05 在 Mac、Parallels 和 Windows 桌面 Visio 上完成正常导出、1 秒读取超时、错误页名三项验收。原件 SHA-256 一致，最终读取临时目录和 Visio 进程均为零。现场图纸和预览由原项目保管。版本变更与验收历史见 [维护记录](CHANGELOG.md)。
+2026-12-05 在 Mac、Parallels 和 Windows 桌面 Visio 上完成独立公开包的实机全链路验收：包括 COM 增页、`verify` 保留页逐字节核对、`render --saved-copy`（正常导出、1 秒读取超时、错误页名，原件 SHA-256 一致且零新增残留进程或临时目录），以及可选 IP/TLS 桥接在 Windows 11 ARM64 的 `VisioPeer.csproj` 编译、非预期来源连接丢弃、TLS 握手与 MCP `initialize` / `tools/list` 发现。现场图纸和预览由原项目保管。版本变更与验收历史见 [维护记录](CHANGELOG.md)。
 
 在本项目目录运行以下命令可复查读取路径选择（`test_visio_read.py`）、本地 VSDX 检查与核验（`test_visio_local.py`）以及 IP 桥接参数/鉴权与脱敏检查（`test_bridge.py`）。测试替换了虚拟机与网络调用，可在未安装 Visio 的环境运行。
 

@@ -2,7 +2,18 @@
 
 本页仅记录公开版 `projects/visio-native/` 的脱敏变更与验收状态；客户图纸、现场截图和项目专用配置留在本地工作环境。
 
-## 2026-12-05 — IP 桥接迁入、单测扩展与双端接手基线
+## 2026-12-05 — 独立公开包（`0a37d72`）Mac/Windows 实机全链路复验
+
+- **验证范围**：在 Mac + Parallels Desktop `Windows 11` ARM64 + 桌面版 Visio 环境下，直接使用 `projects/visio-native/` 独立安装包执行实机验证（合成测试图与临时隔离会话，不含客户数据）。
+- **COM 路径实测**：
+  - `probe` 正常探测运行状态与共享盘映射；`run` 加载 `native.ps1` 完成新建/增页、局部修改、备份与 PNG/SVG 导出。
+  - 在已持久化的基准合成图上增页后，`inspect` 与 `verify` 核对保留页 `id_equal`、`xml_equal`、`relationships_equal` 均通过（首次 `Documents.Add` 保存的文本节点在重开再保存时由 Visio 规范化一次，之后稳定保持逐字节一致）。
+  - `render --saved-copy` 在独立私有 Visio 进程中完成正常导出、错误页名报错拒绝、以及 1 秒超时回收（退出码 `124`）；测试前后工作图 SHA-256 一致，零新增残留 Visio 进程及 `visio-read-*` 临时目录。
+- **IP/TLS 桥接实测**：
+  - 在 Windows 11 ARM64 使用 `.NET 10.0.404` Release 编译公开包 `bridge/VisioPeer.csproj` 通过。
+  - 在 Mac 与 Windows 11 虚拟机私网间启动 `bridge/mac_relay.py` 与 `bridge/connect.cmd`（经 `VISIO_BRIDGE_BASE` / `VISIO_BRIDGE_PEER` 指向本地安装运行时与临时编译产物）：验证了非预期来源 TCP 连接被直接丢弃而不中止监听或删除票据；正式会话建立 TLS 1.2+ 握手后立即清理一次性票据，并完成 MCP `initialize`（`VisioMCPServer`）与 `tools/list`（8 个工具）发现，会话结束后零残留 `dotnet` / 新增 Visio 进程。
+
+## 2026-12-05 — IP 桥接迁入、单测扩展与双端接手基线（PR #41 / `0a37d72`）
 
 - **变更内容**：
   - 从本地集成源只读复制并脱敏迁入可选 IP/TLS 桥接模块 [`bridge/`](bridge/README.md)（`mac_relay.py`、`connect.cmd`、`VisioPeer.cs`、`VisioPeer.csproj`、`bridge/README.md`），仅在明确要求微软 `Microsoft.Visio.Mcp` 或跨机 IP 桥接时启用，默认工作流仍为 Parallels `prlctl` + Windows Visio COM。
@@ -11,8 +22,8 @@
   - 新增跨平台单元测试 [`tests/test_visio_local.py`](tests/test_visio_local.py)（本地 VSDX `inspect`/`verify`）与 [`tests/test_bridge.py`](tests/test_bridge.py)（私有 IPv4 校验、非预期来源丢弃、凭证鉴权与防泄漏扫描）；扩展 Windows CI 自动校验 `py_compile`、`unittest`、PowerShell AST 与 `.NET 10` `VisioPeer.csproj` 构建。
   - 更新根 [`AGENTS.md`](../../AGENTS.md)、[`README.md`](README.md) 与 [`SKILL.md`](SKILL.md)，确立 `AI-Tools` 为公开版唯一事实来源及 Codex / Antigravity 双端共用规范。
 - **验证状态**：
-  - 自动化验证：Mac 与 GitHub Actions `windows-latest` CI 覆盖 Python 语法检查、全部无 VM 单元测试、PowerShell 语法解析与 `VisioPeer.csproj` 编译。
-  - 历史实机验证参考（未在本次纯代码/文档变更中重跑）：2026-12-04 在 Mac + Windows 11 ARM64（`.NET 10.0.404` + `Microsoft.Visio.Mcp 1.0.0-preview.60663490`）上以合成测试图完成 IP/TLS 桥接全链路实机验收；2026-12-05 在 Mac + Parallels + Windows 桌面 Visio 上完成 COM 核心脚本验收。
+  - 自动化验证：Mac 与 GitHub Actions `windows-latest` CI 覆盖 Python 语法检查、12 项无 VM 单元测试、PowerShell 语法解析与 `VisioPeer.csproj` 编译。
+  - 历史实机验证参考：2026-12-04（集成源 IP 桥接合成图验收）与 2026-12-05（COM 核心脚本验收），独立公开包 `0a37d72` 的复验记录见上节。
 
 ## 2026-12-05 — 公开版首次发布（PR #40 / `5c876be`）
 
