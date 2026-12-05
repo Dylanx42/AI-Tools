@@ -23,26 +23,32 @@ jobs:
       run:
         working-directory: projects/visio-native
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           sparse-checkout: projects/visio-native
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
       - name: Check Python syntax
-        run: python -B -m py_compile scripts/visio.py bridge/mac_relay.py
+        run: python -B -m py_compile scripts/visio.py scripts/sync_skill.py scripts/slice_png.py scripts/diagnose.py bridge/mac_relay.py bridge/start_session.py tests/live_smoke.py
       - run: python -B -m unittest discover -s tests -v
       - name: Parse scripts with Windows PowerShell
         shell: powershell
         run: |
-          foreach ($file in Get-ChildItem scripts/*.ps1) {
+          foreach ($file in (Get-ChildItem scripts/*.ps1, bridge/*.ps1)) {
             $source = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
             $errors = $null
             $null = [Management.Automation.Language.Parser]::ParseInput($source, [ref]$null, [ref]$errors)
             if ($errors) { throw ($errors -join [Environment]::NewLine) }
           }
-      - name: Build VisioPeer bridge
-        run: dotnet build bridge/VisioPeer.csproj -c Release --nologo
+      - name: Build VisioPeer bridge out-of-tree
+        shell: powershell
+        run: |
+          $outDir = Join-Path $env:TEMP 'ci-peer-out'
+          & .\bridge\build-peer.ps1 -OutputDir $outDir
+          if ((Test-Path 'bridge\obj') -or (Test-Path 'bridge\bin')) {
+            throw 'Out-of-tree build unexpectedly created bridge/obj or bridge/bin'
+          }

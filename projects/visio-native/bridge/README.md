@@ -8,13 +8,19 @@ Mac 端将 `bridge/mac_relay.py` 作为本地 stdio MCP 入口，绑定虚拟机
 
 1. 确认 Windows 虚拟机已登录、桌面版 Visio 已激活，并已查明宿主机私有网段 IP（`MAC_VM_IP`）、Windows 地址（`WIN_VM_IP`）和双方共享目录映射。
 2. 在共享工作目录内准备仅当前用户可读写的会话目录（例如权限 `0700`），并指定尚不存在的凭证文件路径 `SESSION_DIR/connect.json`。
-3. 将以下命令配置为 Mac 端本地 stdio MCP 入口（仅对需要桥接的会话启用；默认等待 Windows 120 秒，可通过 `--wait` 调整）：
+3. **推荐方式（Mac 一键引导）**：直接将 `bridge/start_session.py` 配置为 Mac 端本地 stdio MCP 启动命令，它会自动拉起 `mac_relay.py`、等待一次性凭证生成后通过 `prlctl exec --current-user` 在 Windows 桌面会话启动 `connect.cmd`：
+
+```bash
+python3 "$SKILL_DIR/bridge/start_session.py" --vm "$VM_NAME" --bind "$MAC_VM_IP" --peer "$WIN_VM_IP" --ticket "$SESSION_DIR/connect.json" --guest-cmd "$GUEST_CONNECT_CMD" --guest-ticket "$GUEST_TICKET"
+```
+
+   也支持分步手动启动：在 Mac 端先运行（默认等待 Windows 120 秒，可通过 `--wait` 调整）：
 
 ```bash
 python3 "$SKILL_DIR/bridge/mac_relay.py" --bind "$MAC_VM_IP" --peer "$WIN_VM_IP" --ticket "$SESSION_DIR/connect.json"
 ```
 
-4. 凭证文件生成后，在已登录的 Windows 桌面会话运行（或通过 `prlctl exec --current-user` 引导）：
+4. 凭证文件生成后，若采用分步方式，在已登录的 Windows 桌面会话运行（或通过 `prlctl exec --current-user` 引导）：
 
 ```bat
 <SHARED_SKILL_DIR>\bridge\connect.cmd <SHARED_SESSION_DIR>\connect.json
@@ -28,10 +34,10 @@ python3 "$SKILL_DIR/scripts/visio.py" verify --before "$BACKUP" --after "$DRAWIN
 
 ## Windows 端部署与环境变量
 
-在 Windows 上安装并激活 Visio Desktop 与 `.NET 10 SDK`，用 NuGet 安装 `Microsoft.Visio.Mcp`（如 `1.0.0-preview.60663490`），并在 Windows 编译 `VisioPeer.csproj`：
+在 Windows 上安装并激活 Visio Desktop 与 `.NET 10 SDK`，用 NuGet 安装 `Microsoft.Visio.Mcp`（如 `1.0.0-preview.60663490`），并在 Windows 编译 `VisioPeer.csproj`。推荐使用配套的 `build-peer.ps1`，将 MSBuild 中间目录重定向到 `%TEMP%`，避免在共享目录生成 `bridge/obj/`：
 
 ```powershell
-dotnet build VisioPeer.csproj -c Release -o C:\VisioBridge\peer
+.\bridge\build-peer.ps1 -OutputDir C:\VisioBridge\peer
 ```
 
 `connect.cmd` 默认从 `%LOCALAPPDATA%\VisioBridge`（可通过 `VISIO_BRIDGE_BASE` 覆盖）查找以下组件，也可按需单独覆写：

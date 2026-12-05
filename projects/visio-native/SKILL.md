@@ -29,11 +29,11 @@ python3 "$SKILL_DIR/scripts/visio.py" run --vm "$VM_NAME" --script "$LOCAL_JOB" 
 python3 "$SKILL_DIR/scripts/visio.py" verify --before "$BACKUP" --after "$DRAWING" --keep "$UNCHANGED_PAGE"
 ```
 
-只有编写作业或遇到故障时读 [操作参考](references/workflow.md)。完整虚构演示见 `scripts/demo.ps1`；API 函数签名在操作参考中。
+只有编写作业或遇到故障时读 [操作参考](references/workflow.md)。完整虚构演示见 `scripts/demo.ps1`；API 函数签名在操作参考中。如需图例框、紧凑地址表、堆叠容器或正交连线，可在作业中按需加载 `scripts/layout-extras.ps1`；需要同步或校验双端安装时使用 `scripts/sync_skill.py`。
 
 ## 读复杂旧图
 
-在 Mac 上先用 `inspect` 确认页名，再用 `render --saved-copy --vm "$VM_NAME" --file "$GUEST_COPY" --page "$PAGE_NAME" --out "$GUEST_OUTPUT_DIR"` 导出磁盘版本。打开原页 PNG 看设备与分区，然后按 PNG 原尺寸放大，每个局部同时保留设备名、线段和两端的端口标注。Mac 可用 `sips --cropToHeightWidth 高 宽 --cropOffset 上 左 原页.png --out 端口局部.png` 生成局部，再打开核对。密集列、文本框偏移、跨区域框、看似顺号的端口都要逐条沿线检查。
+在 Mac 上先用 `inspect` 确认页名，再用 `render --saved-copy --vm "$VM_NAME" --file "$GUEST_COPY" --page "$PAGE_NAME" --out "$GUEST_OUTPUT_DIR"` 导出磁盘版本。打开原页 PNG 看设备与分区，然后按 PNG 原尺寸放大，每个局部同时保留设备名、线段和两端的端口标注。Mac 可用 `scripts/slice_png.py shapes`（按 VSDX 设备坐标自动切局部）或 `scripts/slice_png.py grid`（重叠网格切片），也可用 `sips --cropToHeightWidth 高 宽 --cropOffset 上 左 原页.png --out 端口局部.png` 手动生成局部，再打开核对。密集列、文本框偏移、跨区域框、看似顺号的端口都要逐条沿线检查。
 
 - 设备身份以原页可见标签和所在位置核对。母版名仅用于识别图标样式。
 - 分开记录“设备 A / 本端口 / 设备 B / 对端口”和依据。线段止于区域边框时注明“据区域与对齐判读”。连接点只证明实际粘附的一端。文字、端点或归属不清的字段逐项填“待确认”，保留已经读清的另一端。
@@ -57,7 +57,7 @@ python3 "$SKILL_DIR/scripts/visio.py" verify --before "$BACKUP" --after "$DRAWIN
 - 多地址用图内紧凑表格；共享地址、成员预留与真实接口地址分清。说明直接进图或表正文，不自动加小号斜体脚注。
 - 不默认并行开多个 Agent 操作同一 Visio。大量只读取证可分工，文档写入保持单写者。
 - 只有用户明确要求微软 Visio Desktop MCP 或跨机 IP 桥接时才启用 [IP 桥接说明](bridge/README.md)；常规绘图仍走默认 Parallels `prlctl` + COM 路径，同一工作图保持单写者。
-- `PrlJob_GetResult` / `PrlJob_GetRetCode` 错误和超时都可能出现在写入之后，先核对工作副本、输出预览和 Visio 未保存状态，再决定是否补做。
+- `PrlJob_GetResult` / `PrlJob_GetRetCode` 错误和超时都可能出现在写入之后，先核对工作副本、输出预览和 Visio 未保存状态，再决定是否补做；只读探测及保留页 XML 核验也可借助 `scripts/diagnose.py`（`probe-retry` / `verify-diff`）快速分诊。
 - 同一错误最多诊断一次、针对性重试一次；遇到工具权限拒绝不换接口绕过。Windows 执行策略保持原样，不运行 `Set-ExecutionPolicy`。VM挂起/关闭时不反复调用、不自动唤醒，继续本地工作并标明实机验证状态。
 - Native Export + XML 核验是文件验证；只有实际看到更新后的窗口才报告桌面验收。虚拟机截图可能停在旧帧。
 
