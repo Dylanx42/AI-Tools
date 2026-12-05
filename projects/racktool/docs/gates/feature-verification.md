@@ -32,8 +32,7 @@ GUI 仅在涉及保留客户端的变更时另行检查，不是当前 Skill 路
 | F5 导出、保存和回导 | 从当前项目导出位置表，在 Excel/WPS 修改 B–F 列并保存；`position-table preview → apply → query` | 隐藏 ID/元数据保留；U 范围与高度一致；预览不写业务文件；提交后身份保持；旧表、缺元数据或冲突拒绝，无部分写入 | 完整脚本模拟位置表编辑；[回导回归](../../tests/integration/test_position_roundtrip.py)同时覆盖 source/standard；[机房导出](../../tests/integration/test_room_export.py) | 脚本模拟编辑不等于 Excel/WPS 保存；实际软件的元数据、修复提示、合并、颜色、过滤及打印仍单独验证 |
 
 预览可能创建计划与项目辅助密钥；“不写入”专指业务 XLSX 和 SQLite，不能解释为磁盘零副作用。
-F4 的业务身份不以 SQLite inode 判断，原子保存可替换文件。CLI 请求字段和 JSON 示例统一查
-[命令参考](../../skills/racktool/references/commands.md)，不在此复制第二份协议。
+F4 的业务身份不以 SQLite inode 判断，原子保存可替换文件。CLI 请求字段和 JSON 示例通过 `python -m racktool --help`（或独立包 `scripts/run.py --help`）查看，不在此复制第二份协议。
 
 其他已有功能的验证入口：
 
