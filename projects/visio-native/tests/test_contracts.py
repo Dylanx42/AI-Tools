@@ -24,7 +24,9 @@ MD_LINK_RE = re.compile(r'\[[^\]]+\]\(([^)]+)\)')
 class VisioContractTests(unittest.TestCase):
     def test_core_scripts_match_live_accepted_checksums(self):
         for rel, expected in CORE_SCRIPT_SHA256.items():
-            actual = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+            # Normalize CRLF -> LF so Windows git autocrlf checkouts match the canonical LF digests.
+            raw = (ROOT / rel).read_bytes().replace(b'\r\n', b'\n')
+            actual = hashlib.sha256(raw).hexdigest()
             self.assertEqual(
                 actual, expected,
                 f'{rel} diverged from real-Visio accepted checksum; re-verify on desktop Visio before updating.',
