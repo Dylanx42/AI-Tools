@@ -14,7 +14,31 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 VISIO_PY = Path(__file__).resolve().with_name('visio.py')
+V_NS = '{http://schemas.microsoft.com/office/visio/2012/main}'
 PP0_RE = re.compile(rb'<(?:\w+:)?pp\b[^>]*\bIX=[\'"]0[\'"][^>]*/\s*>')
+
+
+def cell_value(shape_el: ET.Element, cell_name: str, ns: str = V_NS):
+    """Return a Visio <Cell> value, falling back to non-empty formula F when V is absent."""
+    for cell in shape_el.findall(ns + 'Cell'):
+        if cell.get('N') != cell_name:
+            continue
+        val = cell.get('V')
+        if val not in (None, ''):
+            return val
+        formula = cell.get('F')
+        if formula not in (None, '', 'No Formula', 'Inh'):
+            return formula
+    return None
+
+
+def is_one_d_connector(shape_el: ET.Element, ns: str = V_NS) -> bool:
+    """Detect Visio 1-D connectors using BeginX/EndX cells with legacy OneD/ObjType fallback."""
+    if cell_value(shape_el, 'BeginX', ns) is not None and cell_value(shape_el, 'EndX', ns) is not None:
+        return True
+    if shape_el.get('OneD') == '1' or cell_value(shape_el, 'OneD', ns) == '1':
+        return True
+    return cell_value(shape_el, 'ObjType', ns) == '2'
 
 
 def emit(value):
@@ -92,9 +116,10 @@ def _shape_snapshot(xml_bytes: bytes, V: str):
         name = s.get('NameU') or s.get('Name') or ''
         key = f'{sid}:{name}'
         cells = {
-            c.get('N'): c.get('V')
-            for c in s.findall(V + 'Cell')
-            if c.get('N') in ('PinX', 'PinY', 'Width', 'Height')
+            name_cell: val
+            for name_cell in ('PinX', 'PinY', 'Width', 'Height')
+            for val in (cell_value(s, name_cell, V),)
+            if val is not None
         }
         t = s.find(V + 'Text')
         text = ''.join(t.itertext()).strip() if t is not None else ''

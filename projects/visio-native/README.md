@@ -34,7 +34,7 @@ python3 scripts/visio.py probe --vm "$VM_NAME"
 
 ## 可选 IP 桥接
 
-默认绘图与旧图核对走 `prlctl` + Windows Visio COM。仅当明确需要使用微软 `Microsoft.Visio.Mcp` 或跨机 IP/TLS 桥接时，按 [IP 桥接说明](bridge/README.md) 使用 `bridge/build-peer.ps1`（防 `obj/` 污染构建）、`bridge/start_session.py`（Mac 一键拉起会话）或 `bridge/mac_relay.py` + `bridge/connect.cmd`。
+默认绘图与旧图核对走 `prlctl` + Windows Visio COM。仅当明确需要使用微软 `Microsoft.Visio.Mcp` 或跨机 IP/TLS 桥接时，使用 `bridge/build-peer.ps1`（防 `obj/` 污染构建）、`bridge/start_session.py`（Mac 一键拉起会话）或 `bridge/mac_relay.py` + `bridge/connect.cmd`（参数详见各自 `--help` / 脚本头注释）。
 
 ## 旧图读取与验收
 
@@ -42,7 +42,7 @@ python3 scripts/visio.py probe --vm "$VM_NAME"
 
 2026-12-05 在 Mac、Parallels 和 Windows 桌面 Visio 上完成独立公开包的实机全链路验收：包括 COM 增页、`verify` 保留页逐字节核对、`render --saved-copy`（正常导出、1 秒读取超时、错误页名，原件 SHA-256 一致且零新增残留进程或临时目录），以及可选 IP/TLS 桥接在 Windows 11 ARM64 的 `VisioPeer.csproj` 编译、非预期来源连接丢弃、TLS 握手与 MCP `initialize` / `tools/list` 发现。现场图纸和预览由原项目保管。版本变更与验收历史见 [维护记录](CHANGELOG.md)。
 
-在本项目目录运行以下命令可复查读取路径选择（`test_visio_read.py`）、本地 VSDX 检查与核验（`test_visio_local.py`）、IP 桥接参数/鉴权与脱敏检查（`test_bridge.py`）以及配套工具单测（`test_tooling.py`）。测试替换了虚拟机与网络调用，可在未安装 Visio 的环境运行。
+在本地运行以下自动化检查可覆盖核心脚本 SHA-256 与契约回归（`test_contracts.py`，含 Visio 2012 连线与公式兜底回归）、读取路径选择（`test_visio_read.py`）、本地 VSDX 检查与核验（`test_visio_local.py`）、IP 桥接鉴权与脱敏检查（`test_bridge.py`）以及配套工具单测（`test_tooling.py`）。测试替换了虚拟机与网络调用，可在未安装 Visio 的环境运行。
 
 ```bash
 python3 -B -m unittest discover -s tests -v
