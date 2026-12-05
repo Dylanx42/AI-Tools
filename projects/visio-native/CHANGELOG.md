@@ -2,6 +2,17 @@
 
 本页仅记录公开版 `projects/visio-native/` 的脱敏变更与验收状态；客户图纸、现场截图和项目专用配置留在本地工作环境。
 
+## 2026-12-06 — 面向代理的文本审校与可执行契约加固
+
+- **变更触发**：依据 3×3 盲法消融实验结论（精简极简组在保留同等级通过率下达到预注册修剪阈值，且 `references/workflow.md` 与 `bridge/README.md` 在 6 次有效运行中均 `0/6` 被打开），以及复现出的 Visio 2012 VSDX XML 解析盲区（真实动态连接线无 `OneD` 属性、`<Cell>` 仅含公式 `F`）。
+- **变更内容**：
+  - 新增 [`tests/test_contracts.py`](tests/test_contracts.py)：用可执行断言固化 4 个实机签收脚本的 SHA-256 锁定、PowerShell 绘图不变量、二进制与会话票据零提交、Markdown 内部断链校验，以及 Visio 2012 连线与公式兜底回归测试。
+  - 在 [`scripts/diagnose.py`](scripts/diagnose.py) 中新增 `cell_value`（支持 `<Cell F="..."/>` 公式兜底并过滤 `No Formula`）与 `is_one_d_connector`（以 `BeginX`/`EndX` 识别 1-D 连接线并兼容旧版属性），同时更新 `_shape_snapshot` 复用 `cell_value`。
+  - 删除未被打开的 `references/workflow.md` 与 `bridge/README.md`，将 [`SKILL.md`](SKILL.md) 精简为 YAML 元数据与 `--help` 极简入口，并清理 [`README.md`](README.md) 与历史记录中的无效内链。
+- **验证与待办**：
+  - 自动化验证：Mac 本地 `py_compile`、`unittest discover -s tests -v`（含新增契约与 XML 回归测试）及仓库全局 `repo_lint.py` 全部通过；Windows CI（`windows-latest`）将同步验证 `py_compile`、`unittest`、PowerShell AST 及 `VisioPeer.csproj` 编译。
+  - 实机验证边界：核心 4 脚本未经改动，沿用 2026-12-05 桌面 Visio 实机验收记录；本次新增的 `diagnose.py` 辅助函数已在单测覆盖，不涉及 VM 写入。
+
 ## 2026-12-06 — 工具箱全套增强（同步、局部切片、布局积木、诊断、桥接引导与实机冒烟）
 
 - **变更内容**：
@@ -31,7 +42,7 @@
 ## 2026-12-05 — IP 桥接迁入、单测扩展与双端接手基线（PR #41 / `0a37d72`）
 
 - **变更内容**：
-  - 从本地集成源只读复制并脱敏迁入可选 IP/TLS 桥接模块 [`bridge/`](bridge/README.md)（`mac_relay.py`、`connect.cmd`、`VisioPeer.cs`、`VisioPeer.csproj`、`bridge/README.md`），仅在明确要求微软 `Microsoft.Visio.Mcp` 或跨机 IP 桥接时启用，默认工作流仍为 Parallels `prlctl` + Windows Visio COM。
+  - 从本地集成源只读复制并脱敏迁入可选 IP/TLS 桥接模块 `bridge/`（`mac_relay.py`、`connect.cmd`、`VisioPeer.cs`、`VisioPeer.csproj`），仅在明确要求微软 `Microsoft.Visio.Mcp` 或跨机 IP 桥接时启用，默认工作流仍为 Parallels `prlctl` + Windows Visio COM。
   - 在 `bridge/mac_relay.py` 合入来源 IP 过滤加固（非预期来源连接仅关闭丢弃，不中止监听中继）与跨平台原子票据发布；在 `bridge/connect.cmd` 改用通用的 `VISIO_BRIDGE_BASE`（默认 `%LOCALAPPDATA%\VisioBridge`）。
   - 保持 4 个实机验收过的核心脚本（`scripts/visio.py`、`native.ps1`、`render-copy.ps1`、`demo.ps1`）与 `5c876be` 逐字节一致。
   - 新增跨平台单元测试 [`tests/test_visio_local.py`](tests/test_visio_local.py)（本地 VSDX `inspect`/`verify`）与 [`tests/test_bridge.py`](tests/test_bridge.py)（私有 IPv4 校验、非预期来源丢弃、凭证鉴权与防泄漏扫描）；扩展 Windows CI 自动校验 `py_compile`、`unittest`、PowerShell AST 与 `.NET 10` `VisioPeer.csproj` 构建。
