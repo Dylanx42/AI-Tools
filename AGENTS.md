@@ -106,9 +106,11 @@ Never commit directly to `main` from a mixed local checkout. Never use force-pus
 - Keep `scripts/visio.py`, `scripts/native.ps1`, `scripts/render-copy.ps1`, and `scripts/demo.ps1` byte-for-byte aligned with real-Visio acceptance unless re-verified on Mac + Parallels + Windows desktop Visio.
 - Never commit customer `.vsdx` drawings, client screenshots, real customer names/IPs, one-time session tickets, or local `.NET`/Visio binaries.
 - Validate from `projects/visio-native/`:
-  - `python3 -B -m py_compile scripts/visio.py bridge/mac_relay.py`
+  - `python3 -B -m py_compile scripts/visio.py scripts/sync_skill.py scripts/slice_png.py scripts/diagnose.py bridge/mac_relay.py bridge/start_session.py tests/live_smoke.py`
   - `python3 -B -m unittest discover -s tests -v`
-  - Windows CI also parses `scripts/*.ps1` with Windows PowerShell and builds `bridge/VisioPeer.csproj` with `.NET 10`.
+  - `python3 -B scripts/sync_skill.py --check` (after local sync; verifies SHA-256 parity and zero stale `obj/`/`__pycache__/` artifacts)
+  - Windows CI also parses `scripts/*.ps1` and `bridge/*.ps1` with Windows PowerShell and builds `bridge/VisioPeer.csproj` out-of-tree via `bridge/build-peer.ps1` with `.NET 10`.
+  - Manual live smoke when `Windows 11` is running: `python3 -B tests/live_smoke.py --vm "Windows 11"` (add `--with-bridge` for IP/TLS bridge verification).
 - Live Parallels/Visio COM and IP-bridge behavior can only be proven on this Mac with Windows Visio running; green CI does not prove live desktop behavior.
 
 ### `projects/wf610-ble/`

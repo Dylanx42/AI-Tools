@@ -42,6 +42,22 @@ Export-Page $page $OutputDir
 
 Visio 原点在左下，单位英寸。`ResultIU` 和 `GlueToPos` 参数显式 `[double]`。`Drop` 后设置原生 shape 的 `NameU`，别依赖会随重建变化的数字 ID 或文字搜索。
 
+## layout-extras.ps1 可选积木
+
+在加载 `native.ps1` 之后按需加载 `layout-extras.ps1`（独立文件，不影响核心 4 脚本）：
+
+- `Put-CableLegend(Page, Name, X, Y, Kinds, Title='Cable Legend', Width=2.6)`：按 `Get-CableColor` 自动生成线缆图例框。
+- `Put-FlowLegend(Page, Name, X, Y, OutboundLabel='Outbound', ReturnLabel='Return', Title='Traffic Flow', Width=2.6)`：生成独立橙/紫虚线箭头流量图例框。
+- `Put-Table(Page, Name, X, Y, ColWidths, RowHeight, Headers, Rows, FontSize=9)`：以左上角 `($X,$Y)` 锚点生成带浅灰表头和细边框的多地址/端口紧凑表。
+- `Put-StackBox(Page, Name, X1, Y1, X2, Y2, Title)`：生成虚线置底的逻辑堆叠/HA 容器框及左上标题。
+- `Put-OrthoLink(Page, Name, From, FX, FY, To, TX, TY, Color, Width=1, Dashed)`：直角正交路由普通连接线，仍强制两端无箭头。
+
+## 配套诊断与局部切片
+
+- `scripts/slice_png.py shapes --vsdx ... --page ... --png ... --out ... [--match ...] [--pad-inches 0.8]`：将 VSDX 英寸坐标（左下原点）换算为 PNG 像素（左上原点）并调用 `sips` 裁剪局部；`slice_png.py grid --cols 3 --rows 2 --overlap 0.15` 生成重叠网格切片，均支持 `--dry-run`。
+- `scripts/diagnose.py probe-retry --vm "$VM_NAME"`：VM 处于 `suspended`/`stopped` 时直接返回状态码 `3` 不唤醒；运行中遇到 `PrlJob_GetResult: Invalid argument` 自动退避重试一次。
+- `scripts/diagnose.py verify-diff --before ... --after ... --keep ...`：识别 Visio 首次重开剥离 `<pp IX='0'/>` 的无害规范化差异与真实图形/文本/几何变动。
+
 ## 线缆配色与三视图
 
 以下仅抽取用户确认的绘图约定，不保存参考项目内容。图例和链路标签应与实际资料一致。

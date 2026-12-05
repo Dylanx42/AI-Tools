@@ -2,6 +2,21 @@
 
 本页仅记录公开版 `projects/visio-native/` 的脱敏变更与验收状态；客户图纸、现场截图和项目专用配置留在本地工作环境。
 
+## 2026-12-06 — 工具箱全套增强（同步、局部切片、布局积木、诊断、桥接引导与实机冒烟）
+
+- **变更内容**：
+  - 保持 4 个实机签收过的核心脚本（`scripts/visio.py`、`native.ps1`、`render-copy.ps1`、`demo.ps1`）逐字节不变。
+  - 新增 [`scripts/sync_skill.py`](scripts/sync_skill.py)：一键备份旧版、清理残留 `obj/`/`bin/`/`__pycache__/`、同步安装到 `~/.codex/skills/visio-native` 与 `~/.agents/skills/visio-native` 软链，并提供 `--check` SHA-256 一致性校验与 `--run-tests`。
+  - 新增 [`scripts/slice_png.py`](scripts/slice_png.py)：基于 VSDX 设备坐标与页面英寸宽高，自动调用 `sips` 裁剪设备局部（`shapes`）或生成重叠网格切片（`grid`）。
+  - 新增 [`scripts/layout-extras.ps1`](scripts/layout-extras.ps1)：提供可选的线缆/流量图例（`Put-CableLegend` / `Put-FlowLegend`）、紧凑地址表（`Put-Table`）、虚线堆叠容器（`Put-StackBox`）与直角正交连线（`Put-OrthoLink`）。
+  - 新增 [`scripts/diagnose.py`](scripts/diagnose.py)：`probe-retry` 在 VM 挂起/关机时直接返回不自动唤醒，运行中遇到 `PrlJob_GetResult: Invalid argument` 自动退避重试一次；`verify-diff` 区分 `<pp IX='0'/>` 规范化差异与真实图形改动。
+  - 新增 [`bridge/build-peer.ps1`](bridge/build-peer.ps1)（重定向 MSBuild 中间目录至 `%TEMP%`，防止污染共享目录 `bridge/obj/`）与 [`bridge/start_session.py`](bridge/start_session.py)（Mac 一键拉起 `mac_relay.py` 与 Windows `connect.cmd`）。
+  - 新增 [`tests/live_smoke.py`](tests/live_smoke.py)（手动实机冒烟套件，含挂起保护、`layout-extras.ps1`、COM/`verify`/`render --saved-copy`、`slice_png.py` 与可选 `--with-bridge`）及 [`tests/test_tooling.py`](tests/test_tooling.py)（8 项跨平台单元测试）。
+  - 升级 `.github/workflows/visio-native.yml` 至 `checkout@v7`、`setup-python@v7`、`setup-dotnet@v6`（消除 Node.js 20 弃用告警），覆盖全部脚本语法解析与 `build-peer.ps1` 无污染编译验证。
+- **验证状态**：
+  - 自动化验证：Mac 与 GitHub Actions `windows-latest` CI 覆盖全部 Python 语法检查、20 项无 VM 单元测试（原 12 项 + 新增 8 项）、`scripts/*.ps1` 与 `bridge/*.ps1` PowerShell 语法解析及 `build-peer.ps1` 编译（确认无 `bridge/obj` 生成）。
+  - 实机验证边界：提交本增强套件时本机 `Windows 11` 虚拟机处于 `suspended` 状态（按规范未自动唤醒），新增的 `layout-extras.ps1`、`build-peer.ps1`、`start_session.py` 与 `tests/live_smoke.py` 实机执行待下次 VM 唤醒时一键跑通；核心 4 脚本未经改动，沿用 2026-12-05 实机全链路验收结果。
+
 ## 2026-12-05 — 独立公开包（`0a37d72`）Mac/Windows 实机全链路复验
 
 - **验证范围**：在 Mac + Parallels Desktop `Windows 11` ARM64 + 桌面版 Visio 环境下，直接使用 `projects/visio-native/` 独立安装包执行实机验证（合成测试图与临时隔离会话，不含客户数据）。
