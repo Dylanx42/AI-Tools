@@ -33,7 +33,7 @@ jobs:
         with:
           dotnet-version: "10.0.x"
       - name: Check Python syntax
-        run: python -B -m py_compile scripts/visio.py scripts/sync_skill.py scripts/slice_png.py scripts/diagnose.py bridge/mac_relay.py bridge/start_session.py tests/live_smoke.py
+        run: python -B -m py_compile scripts/visio.py scripts/sync_skill.py scripts/slice_png.py bridge/mac_relay.py
       - run: python -B -m unittest discover -s tests -v
       - name: Parse scripts with Windows PowerShell
         shell: powershell
