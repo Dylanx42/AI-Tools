@@ -48,6 +48,17 @@ class RepoLintTests(unittest.TestCase):
             self.assertIn('missing paths filter', errs)
             self.assertIn('Forbidden tracked file: projects/demo/.DS_Store', errs)
 
+    def test_allows_untracked_root_ds_store_but_rejects_tracked_root_ds_store(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_min_repo(root)
+            (root / '.DS_Store').write_bytes(b'x')
+            self.assertEqual(repo_lint.check_repo(root), [])
+
+            subprocess.run(['git', '-C', str(root), 'add', '-f', '.DS_Store'], check=True)
+            errs = '\n'.join(repo_lint.check_repo(root))
+            self.assertIn('Forbidden tracked file: .DS_Store', errs)
+
 
 if __name__ == '__main__':
     unittest.main()

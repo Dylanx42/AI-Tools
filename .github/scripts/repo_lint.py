@@ -20,7 +20,8 @@ def check_repo(root: Path) -> list[str]:
 
     # 1. Root entries
     for entry in sorted(root.iterdir()):
-        if entry.name == '.git':
+        # 仅忽略根目录未跟踪的 macOS Finder .DS_Store；若已被 git 跟踪，仍由下文 git ls-files 拦截
+        if entry.name in {'.git', '.DS_Store'}:
             continue
         if entry.name not in ALLOWED_ROOT_ENTRIES:
             errors.append(f'Forbidden root entry: {entry.name}')
