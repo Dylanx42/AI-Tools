@@ -3,6 +3,8 @@
 RackTool 是一个跨平台、离线优先的 Excel 机柜管理工具。它最终将以统一的 RackCore
 连接 CLI、桌面界面和可选的 Agent 工作流，同时把结构化机柜数据作为事实层。
 
+2026-12-06 后续已恢复 [RackTool Skill 行为规范](skills/racktool/SKILL.md) 的完整日常对话管机柜业务习惯（以 `--help` 替代已删除的 `references/` 死链并保留有效相对链接），同时继续保留移除 `projects/racktool/AGENTS.md` 与 `references/` 的消融精简结果，并以 `test_architecture_rules.py` 强制工程分层与排序回归；详见 [2026-12-06 Skill 业务习惯恢复记录](docs/updates/2026-12-06-restore-skill-habits.md)。
+
 2026-12-06 面向代理文本审校与盲法消融后，已用可执行架构边界测试与 SQLite 排序回归替代静态代理手册，并移除冗余的 `AGENTS.md` 与 `references/`；记录见 [2026-12-06 更新](docs/updates/2026-12-06-agent-text-prune.md)。
 
 2026-12-04 源码审查涵盖读图性能、项目恢复、写回和导出。按工作负载拆分的基准、兼容性核对及后续优先级见[性能与边界审查](docs/updates/2026-12-04-performance-and-boundaries.md)。
