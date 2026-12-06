@@ -32,6 +32,29 @@ def png_dimensions(png_path: Path):
     return width, height
 
 
+def cell_value(shape_el: ET.Element, cell_name: str, ns: str = V) -> str | None:
+    """读取 Visio <Cell> 值：优先返回非空 V，否则回退到有效公式 F（忽略占位符）。"""
+    for cell in shape_el.findall(ns + 'Cell'):
+        if cell.get('N') != cell_name:
+            continue
+        val = cell.get('V')
+        if val not in (None, ''):
+            return val
+        formula = cell.get('F')
+        if formula not in (None, '', 'No Formula', 'Inh'):
+            return formula
+    return None
+
+
+def is_one_d_connector(shape_el: ET.Element, ns: str = V) -> bool:
+    """识别 Visio 1-D 连接线：优先检查 BeginX/EndX 单元格，并兼容 OneD 与 ObjType 属性。"""
+    if cell_value(shape_el, 'BeginX', ns) is not None and cell_value(shape_el, 'EndX', ns) is not None:
+        return True
+    if shape_el.get('OneD') == '1' or cell_value(shape_el, 'OneD', ns) == '1':
+        return True
+    return cell_value(shape_el, 'ObjType', ns) == '2'
+
+
 def _safe_filename(name: str) -> str:
     cleaned = re.sub(r'[<>:"/\\|?*\s]+', '_', name.strip())
     return cleaned.strip('_') or 'slice'
@@ -41,14 +64,14 @@ def _collect_shapes(shapes_el, out):
     if shapes_el is None:
         return
     for s in shapes_el.findall(V + 'Shape'):
-        cells = {
-            c.get('N'): c.get('V')
-            for c in s.findall(V + 'Cell')
-            if c.get('N') in ('PinX', 'PinY', 'Width', 'Height')
-        }
+        cells = {}
+        for name_cell in ('PinX', 'PinY', 'Width', 'Height'):
+            val = cell_value(s, name_cell, V)
+            if val is not None:
+                cells[name_cell] = val
         t = s.find(V + 'Text')
         text = ''.join(t.itertext()).strip() if t is not None else ''
-        if all(k in cells for k in ('PinX', 'PinY', 'Width', 'Height')):
+        if len(cells) == 4:
             try:
                 out.append({
                     'id': s.get('ID') or '',
@@ -69,10 +92,13 @@ def _collect_shapes(shapes_el, out):
 def load_vsdx_page(vsdx_path: Path, page_name: str):
     with zipfile.ZipFile(vsdx_path) as zf:
         rels = ET.fromstring(zf.read('visio/pages/_rels/pages.xml.rels'))
-        targets = {
-            r.get('Id'): posixpath.normpath(posixpath.join('visio/pages', r.get('Target')))
-            for r in rels
-        }
+        targets = {}
+        for r in rels:
+            raw_t = r.get('Target') or ''
+            if raw_t.startswith('/'):
+                targets[r.get('Id')] = posixpath.normpath(raw_t.lstrip('/'))
+            else:
+                targets[r.get('Id')] = posixpath.normpath(posixpath.join('visio/pages', raw_t))
         target_page = None
         for p in ET.fromstring(zf.read('visio/pages/pages.xml')):
             if p.tag != V + 'Page':
@@ -84,13 +110,14 @@ def load_vsdx_page(vsdx_path: Path, page_name: str):
             raise ValueError(f'Page not found in VSDX: {page_name}')
 
         ps = target_page.find(V + 'PageSheet')
-        page_cells = {}
-        if ps is not None:
-            page_cells = {c.get('N'): c.get('V') for c in ps.findall(V + 'Cell')}
+        raw_w = cell_value(ps, 'PageWidth', V) if ps is not None else None
+        raw_h = cell_value(ps, 'PageHeight', V) if ps is not None else None
         try:
-            page_w = float(page_cells['PageWidth'])
-            page_h = float(page_cells['PageHeight'])
-        except (KeyError, ValueError) as exc:
+            if raw_w is None or raw_h is None:
+                raise ValueError('missing PageWidth/PageHeight')
+            page_w = float(raw_w)
+            page_h = float(raw_h)
+        except ValueError as exc:
             raise ValueError(f'PageSheet missing valid PageWidth/PageHeight for {page_name}') from exc
         if page_w <= 0 or page_h <= 0:
             raise ValueError(f'Non-positive page dimensions for {page_name}: {page_w}x{page_h}')

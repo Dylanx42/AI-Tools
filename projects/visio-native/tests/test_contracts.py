@@ -67,8 +67,8 @@ class VisioContractTests(unittest.TestCase):
                     continue
                 self.assertTrue(resolved.exists(), f'Broken link {raw_target!r} in {md.relative_to(ROOT)}')
 
-    def test_diagnose_visio2012_connector_and_formula_fallback(self):
-        spec = importlib.util.spec_from_file_location('visio_diagnose', ROOT / 'scripts' / 'diagnose.py')
+    def test_slice_png_visio2012_connector_and_formula_fallback(self):
+        spec = importlib.util.spec_from_file_location('visio_slice_png', ROOT / 'scripts' / 'slice_png.py')
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
 
