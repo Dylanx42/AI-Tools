@@ -144,14 +144,9 @@ enum ICMPPacketCodec {
     }
 
     private static func readBigEndianUInt64(_ bytes: UnsafeBufferPointer<UInt8>, at offset: Int) -> UInt64 {
-        (UInt64(bytes[offset]) << 56) |
-        (UInt64(bytes[offset + 1]) << 48) |
-        (UInt64(bytes[offset + 2]) << 40) |
-        (UInt64(bytes[offset + 3]) << 32) |
-        (UInt64(bytes[offset + 4]) << 24) |
-        (UInt64(bytes[offset + 5]) << 16) |
-        (UInt64(bytes[offset + 6]) << 8) |
-        UInt64(bytes[offset + 7])
+        let hi = UInt64(readBigEndianUInt32(bytes, at: offset))
+        let lo = UInt64(readBigEndianUInt32(bytes, at: offset + 4))
+        return (hi << 32) | lo
     }
 }
 
