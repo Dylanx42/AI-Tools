@@ -1,610 +1,583 @@
 import Foundation
 import SwiftUI
 
-extension MTRStore {
-    var canUseUnprivilegedMtr: Bool { mtrCapable }
+// MARK: - Shared diagnostic controls
+
+@MainActor
+final class DiagnosisPageState: ObservableObject {
+    @Published var exportError: String?
 }
 
 @MainActor
-private final class MTRUIState: ObservableObject {
-    var didCheckCapability = false
-    @Published var showEngineInfoPopover = false
-    @Published var exportErrorMessage: String?
+private final class DiagnosisPopoverState: ObservableObject {
+    @Published var showing = false
+}
+
+extension View {
+    func diagnosisPanel() -> some View {
+        self.background(WorkbenchPalette.surface, in: RoundedRectangle(cornerRadius: 10))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(WorkbenchPalette.line)
+                    .allowsHitTesting(false)
+            }
+    }
+
+    func diagnosisPage() -> some View {
+        self.padding(.horizontal, 20)
+            .padding(.vertical, 16)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .font(DiagnosticTypography.body)
+            .background(WorkbenchPalette.canvas)
+            .foregroundStyle(WorkbenchPalette.ink)
+            .tint(WorkbenchPalette.accent)
+    }
+}
+
+struct DiagnosisField: View {
+    let label: String
+    let prompt: String
+    @Binding var text: String
+    @FocusState private var focused: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(label)
+                .foregroundStyle(WorkbenchPalette.muted)
+                .fixedSize()
+            TextField(prompt, text: $text)
+                .accessibilityLabel(label)
+                .font(DiagnosticTypography.mono)
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .frame(minWidth: 100, maxWidth: .infinity)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .diagnosisPanel()
+        .overlay {
+            RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(isEnabled && focused ? WorkbenchPalette.accent : .clear, lineWidth: 1.5)
+                .allowsHitTesting(false)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { if isEnabled { focused = true } }
+        .onChange(of: isEnabled) { enabled in
+            if !enabled { focused = false }
+        }
+    }
+}
+
+struct DiagnosisAction: View {
+    let title: String
+    let running: Bool
+    let target: String
+    let start: () -> Void
+    let stop: () -> Void
+
+    var body: some View {
+        Button(action: running ? stop : start) {
+            Label(running ? "停止" : title, systemImage: running ? "stop.fill" : "play.fill")
+        }
+        .buttonStyle(DiagnosticPrimaryButtonStyle(neutral: running, height: 34))
+        .disabled(!running && target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+}
+
+struct DiagnosisOptions<Options: View>: View {
+    @Binding var selectedInterface: String?
+    @ObservedObject var interfaceContext: DiagnosticInterfaceContext
+    let running: Bool
+    @ViewBuilder var options: () -> Options
+    @StateObject private var popover = DiagnosisPopoverState()
+
+    var body: some View {
+        Button {
+            popover.showing.toggle()
+        } label: {
+            Label {
+                if let selectedInterface {
+                    Text("参数 · \(Text(selectedInterface).font(DiagnosticTypography.monoDetail))")
+                } else {
+                    Text("参数")
+                }
+            } icon: {
+                Image(systemName: "slider.horizontal.3")
+            }
+        }
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .popover(isPresented: $popover.showing) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("出接口")
+                    InterfacePickerControl(selectedInterface: $selectedInterface,
+                                           interfaceContext: interfaceContext, disabled: running)
+                }
+                options()
+            }
+            .disabled(running)
+            .font(DiagnosticTypography.body)
+            .padding(16)
+            .frame(width: 330, alignment: .leading)
+            .background(WorkbenchPalette.canvas)
+        }
+    }
+}
+
+struct DiagnosisReportTools: View {
+    let filename: String
+    let payload: @MainActor () -> DiagnosticReportPayload
+    let command: () -> String
+    @Binding var error: String?
+    @StateObject private var popover = DiagnosisPopoverState()
+    @StateObject private var feedback = CopyFeedbackState()
+
+    var body: some View {
+        Button {
+            popover.showing.toggle()
+        } label: {
+            Label("导出与复核", systemImage: "square.and.arrow.up")
+        }
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .popover(isPresented: $popover.showing) {
+            VStack(alignment: .leading, spacing: 12) {
+                DiagnosticExportButtons(baseFilename: filename, makePayload: payload) { message in
+                    error = message
+                    popover.showing = false
+                }
+                let preview = command()
+                if !preview.isEmpty {
+                    Divider()
+                    HStack {
+                        Text("复核命令").font(DiagnosticTypography.section)
+                        Spacer()
+                        Button(feedback.copied ? "已复制" : "复制命令") {
+                            if DiagnosticExporterUI.copyText(preview) { feedback.trigger() }
+                        }
+                        .controlSize(.small)
+                    }
+                    ScrollView {
+                        Text(preview)
+                            .font(DiagnosticTypography.mono)
+                            .textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 156)
+                }
+            }
+            .font(DiagnosticTypography.body)
+            .padding(16)
+            .frame(width: 440)
+            .background(WorkbenchPalette.canvas)
+        }
+    }
+}
+
+struct DiagnosisError: View {
+    @Binding var exportError: String?
+    @Binding var storeError: String?
+
+    var body: some View {
+        if let message = exportError ?? storeError {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.circle").foregroundStyle(.red)
+                Text(message)
+                    .font(DiagnosticTypography.body)
+                    .lineLimit(3)
+                    .help(message)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("关闭") {
+                    if exportError != nil { exportError = nil } else { storeError = nil }
+                }
+                .controlSize(.small)
+            }
+            .padding(8)
+            .background(.red.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+}
+
+struct DiagnosisPlaceholder: View {
+    let icon: String
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 20))
+                .foregroundStyle(WorkbenchPalette.muted)
+                .accessibilityHidden(true)
+            Text(title).font(DiagnosticTypography.section)
+            Text(detail)
+                .font(DiagnosticTypography.body)
+                .foregroundStyle(WorkbenchPalette.muted)
+                .multilineTextAlignment(.center)
+        }
+        .padding()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .diagnosisPanel()
+    }
+}
+
+// MARK: - Path tracing
+
+@MainActor
+private final class MTRPageState: ObservableObject {
+    @Published var exportError: String?
+    @Published var checkingEngine = false
+    @Published var engineCheckFailed = false
 }
 
 struct MTRView: View {
     @ObservedObject var store: MTRStore
     @ObservedObject var interfaceContext: DiagnosticInterfaceContext
-    var onSendToPingTop: (String) -> Void = { _ in }
-    var onSendToNmap: (String) -> Void = { _ in }
-    var onSendToJoint: (String) -> Void = { _ in }
+    var onTransfer: (WorkbenchTab, String, String?) -> Void = { _, _, _ in }
 
-    @StateObject private var ui = MTRUIState()
+    @StateObject private var ui = MTRPageState()
+
+    private enum Column {
+        static let hop: CGFloat = 38
+        static let loss: CGFloat = 62
+        static let sent: CGFloat = 50
+        static let latency: CGFloat = 55
+        static let range: CGFloat = 126
+        static let spacing: CGFloat = 8
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            controlsCard
-            if let err = ui.exportErrorMessage ?? store.errorMessage {
-                errorBanner(err)
-            }
-            diagnosisCard
-            hopTableCard
-            bottomBar
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task {
-            guard !ui.didCheckCapability else { return }
-            ui.didCheckCapability = true
-            await store.checkMtrCapability()
-        }
-    }
-
-    // MARK: - Controls Card
-
-    private var controlsCard: some View {
-        DiagnosticCard {
-            VStack(spacing: 8) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        targetInputField
-                        InterfacePickerControl(
-                            selectedInterface: $store.selectedInterface,
-                            interfaceContext: interfaceContext,
-                            disabled: store.isRunning
-                        )
-                        actionButtons
-                    }
-                    VStack(spacing: 6) {
-                        HStack(spacing: 8) {
-                            targetInputField
-                            InterfacePickerControl(
-                                selectedInterface: $store.selectedInterface,
-                                interfaceContext: interfaceContext,
-                                disabled: store.isRunning
-                            )
-                        }
-                        HStack {
-                            actionButtons
-                            Spacer(minLength: 0)
-                        }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                DiagnosticPageTitle(tab: .mtr)
+                Spacer(minLength: 4)
+                settings
+                Menu("发送到") {
+                    if activeTargetForTransfer != nil {
+                        Button(WorkbenchTab.pingTop.title) { sendHeaderTarget(to: .pingTop) }
+                        Button(WorkbenchTab.nmap.title) { sendHeaderTarget(to: .nmap) }
+                        Button(WorkbenchTab.joint.title) { sendHeaderTarget(to: .joint) }
                     }
                 }
-
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 10) {
-                        modeAndPTControls
-                        Spacer(minLength: 4)
-                        engineStatusControl
-                        roundStatusBadge
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 10) {
-                            modeAndPTControls
-                            Spacer(minLength: 0)
-                            if store.currentRound > 0 {
-                                DiagnosticPill(
-                                    text: store.roundLimit.map { "第 \(store.currentRound)/\($0) 轮" } ?? "第 \(store.currentRound) 轮",
-                                    tint: .accentColor
-                                )
-                                .monospacedDigit()
-                            }
-                        }
-                        HStack(spacing: 8) {
-                            engineStatusControl
-                            if store.isRunning {
-                                ProgressView().controlSize(.mini)
-                            }
-                            Text(store.phaseDescription)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(activeTargetForTransfer == nil)
+                DiagnosisReportTools(filename: "mtr-report", payload: { ReportExporter.payload(from: store) },
+                                     command: { fullEquivalentCLI }, error: $ui.exportError)
             }
-        }
-    }
-
-    private var targetInputField: some View {
-        HStack(spacing: 6) {
-            Text("目标")
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: true, vertical: false)
-            TextField("输入 IPv4 或域名（如 10.20.88.10）", text: $store.targetInput)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .frame(minWidth: 150)
-                .onSubmit {
-                    if !store.isRunning {
-                        store.start()
-                    }
-                }
-        }
-    }
-
-    private var actionButtons: some View {
-        HStack(spacing: 6) {
-            Button(store.isRunning ? "追踪中…" : "开始追踪") {
-                store.start()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(store.isRunning || store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            Button("停止") {
-                store.stop()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(!store.isRunning)
-
-            Button("清空") {
-                store.clear()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(store.isRunning && store.hops.isEmpty)
-
-            DiagnosticExportButtons(baseFilename: "mtr-report") {
-                ReportExporter.payload(from: store)
-            } onError: { msg in
-                ui.exportErrorMessage = msg
-            }
-        }
-    }
-
-    private var modeAndPTControls: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 4) {
-                Text("模式")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 10) {
+                DiagnosisField(label: "目标", prompt: "IPv4 或域名", text: $store.targetInput)
+                    .disabled(store.isRunning)
                 Picker("探测轮次", selection: roundModeBinding) {
-                    Text("100 轮报告模式").tag(true)
-                    Text("持续模式").tag(false)
+                    Text("100 轮").monospacedDigit().tag(true)
+                    Text("持续").tag(false)
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
+                .frame(width: 134)
                 .disabled(store.isRunning)
+                DiagnosisAction(title: "开始追踪", running: store.isRunning, target: store.targetInput,
+                                start: startTracing, stop: { store.stop() })
+                    .disabled(ui.checkingEngine)
             }
-
-            Toggle("PTR 反查", isOn: $store.resolvePTR)
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
+            .onSubmit(startTracing)
+            DiagnosisError(exportError: $ui.exportError, storeError: $store.errorMessage)
+            statusRow
+            if store.hops.isEmpty && store.diagnosis == nil {
+                DiagnosisPlaceholder(icon: "point.topleft.down.curvedto.point.bottomright.up",
+                                     title: store.isRunning ? "正在发现路径…" : "等待追踪",
+                                     detail: "查看逐跳丢包与延迟，判断异常是否持续到终点。")
+            } else {
+                hopTable
+            }
         }
+        .diagnosisPage()
+    }
+
+    private var statusRow: some View {
+        HStack(spacing: 10) {
+            if store.isRunning { ProgressView().controlSize(.small) }
+            Text(phaseLabel).monospacedDigit().lineLimit(1).help(store.phaseDescription)
+            if store.isRunning, store.currentRound > 0 {
+                Text(store.roundLimit.map { "\(store.currentRound)/\($0) 轮" } ?? "\(store.currentRound) 轮")
+                    .monospacedDigit().fixedSize().foregroundStyle(WorkbenchPalette.accent)
+            }
+            Spacer(minLength: 0)
+            if let ip = store.resolvedIP, ip != store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines) {
+                Text(ip).font(DiagnosticTypography.monoDetail).fixedSize().textSelection(.enabled)
+            }
+            Button("清空") { store.clear() }
+                .buttonStyle(.borderless)
+                .disabled(store.isRunning)
+        }
+        .font(DiagnosticTypography.detail)
+        .foregroundStyle(WorkbenchPalette.muted)
+    }
+
+    private var phaseLabel: String {
+        switch store.phaseDescription {
+        case "正在运行 mtr --json…": return "正在采集逐跳样本…"
+        case "mtr --json 采样完成": return "路径采样完成"
+        case let phase where phase.hasPrefix("已启用原生免密双阶段引擎"): return "待命"
+        default: return store.phaseDescription.replacingOccurrences(of: "（原生免密双阶段引擎）", with: "")
+        }
+    }
+
+    private var settings: some View {
+        DiagnosisOptions(selectedInterface: $store.selectedInterface, interfaceContext: interfaceContext,
+                         running: store.isRunning) {
+            Toggle("反查主机名（PTR）", isOn: $store.resolvePTR)
+            if store.mtrCapable {
+                Picker("引擎", selection: Binding(get: { store.activeEngineMode },
+                                               set: { store.selectEngineMode($0) })) {
+                    Text("原生 traceroute + ICMP").tag(MTREngineMode.nativeTwoPhase)
+                    Text("mtr --json").tag(MTREngineMode.mtrJSON)
+                }
+            } else {
+                Text("引擎为原生 traceroute + ICMP。")
+                    .font(DiagnosticTypography.detail)
+                    .foregroundStyle(WorkbenchPalette.muted)
+                if ToolLocator.find("mtr") != nil {
+                    Button(ui.checkingEngine ? "正在检查…" : "检查 mtr 可用性") {
+                        guard !store.isRunning, !ui.checkingEngine else { return }
+                        ui.checkingEngine = true
+                        Task {
+                            await store.checkMtrCapability()
+                            ui.checkingEngine = false
+                            ui.engineCheckFailed = !store.mtrCapable
+                        }
+                    }
+                    .disabled(ui.checkingEngine)
+                    if ui.engineCheckFailed && !ui.checkingEngine {
+                        Text("mtr 可用性检查未通过。")
+                            .font(DiagnosticTypography.detail)
+                            .foregroundStyle(WorkbenchPalette.muted)
+                    }
+                }
+            }
+        }
+    }
+
+    private func startTracing() {
+        guard !store.isRunning, !ui.checkingEngine,
+              !store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        store.start()
     }
 
     private var roundModeBinding: Binding<Bool> {
-        Binding(
-            get: { store.roundLimit != nil },
-            set: { isReportMode in
-                store.roundLimit = isReportMode ? 100 : nil
-            }
-        )
+        Binding(get: { store.roundLimit != nil }, set: { store.roundLimit = $0 ? 100 : nil })
     }
 
-    @ViewBuilder
-    private var engineStatusControl: some View {
-        if store.canUseUnprivilegedMtr {
-            HStack(spacing: 4) {
-                Text("引擎")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: true, vertical: false)
-                Picker(
-                    "引擎",
-                    selection: Binding(
-                        get: { store.activeEngineMode },
-                        set: { store.selectEngineMode($0) }
-                    )
-                ) {
-                    Text("原生免密双阶段引擎 (traceroute + 内置 ICMP)").tag(MTREngineMode.nativeTwoPhase)
-                    Text("mtr --json 引擎").tag(MTREngineMode.mtrJSON)
-                }
-                .labelsHidden()
-                .pickerStyle(.menu)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(store.isRunning)
+    private func diagnosis(_ result: MTRDiagnosis) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(result.title).font(DiagnosticTypography.section).monospacedDigit()
+                Spacer(minLength: 8)
+                DiagnosticPill(text: result.severity.label, tint: result.severity.tint, showDot: true).fixedSize()
             }
-        } else {
-            Button {
-                store.selectEngineMode(.nativeTwoPhase)
-                ui.showEngineInfoPopover = true
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "checkmark.shield")
-                        .font(.caption)
-                    Text("原生免密双阶段引擎 (traceroute + 内置 ICMP)")
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                }
-                .foregroundColor(.blue)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(Color.blue.opacity(0.11)))
-                .overlay(Capsule().strokeBorder(Color.blue.opacity(0.3), lineWidth: 0.75))
-            }
-            .buttonStyle(.plain)
-            .fixedSize(horizontal: true, vertical: false)
-            .popover(isPresented: $ui.showEngineInfoPopover, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("已自动启用原生免密兜底引擎")
-                        .font(.headline)
-                    Text("本机外部 mtr 需要特权原始套接字（sudo/setuid），工作台已自动使用「/usr/sbin/traceroute 发现路径 + 无特权 SOCK_DGRAM ICMP 并发逐跳探测」，免密码即可完成全部采样。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .padding(12)
-                .frame(width: 320)
-            }
+            Text(result.detail).monospacedDigit().foregroundStyle(WorkbenchPalette.muted)
         }
+        .textSelection(.enabled)
+        .padding(12)
     }
 
-    private var roundStatusBadge: some View {
-        HStack(spacing: 6) {
-            if store.isRunning {
-                ProgressView()
-                    .controlSize(.mini)
-            }
-            Text(store.phaseDescription)
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-            if store.currentRound > 0 {
-                DiagnosticPill(
-                    text: store.roundLimit.map { "第 \(store.currentRound)/\($0) 轮" } ?? "第 \(store.currentRound) 轮",
-                    tint: .accentColor
-                )
-                .monospacedDigit()
-            }
-        }
-    }
-
-    private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "xmark.octagon.fill")
-                .foregroundColor(.red)
-            Text(message)
-                .font(.caption)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("关闭") {
-                ui.exportErrorMessage = nil
-                store.errorMessage = nil
-            }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.red.opacity(0.12)))
-    }
-
-    // MARK: - Attribution Card
-
-    private var diagnosisCard: some View {
-        let diag = store.diagnosis
-        let tint: Color = {
-            guard let diag else { return .secondary }
-            switch diag.severity {
-            case .healthy: return .green
-            case .rateLimitedIntermediate: return .blue
-            case .pathDegraded: return .orange
-            case .targetUnreachable: return .red
-            case .partialBlind: return .yellow
-            }
-        }()
-
-        return HStack(alignment: .top, spacing: 10) {
-            Image(systemName: severityIcon(diag?.severity))
-                .font(.title3)
-                .foregroundColor(tint)
-                .padding(.top, 1)
-
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
-                    Text(diag?.title ?? "路径误判自动归因待命")
-                        .font(.subheadline.weight(.semibold))
-                    if let diag {
-                        DiagnosticPill(text: diag.severity.label, tint: tint, showDot: true)
-                    }
-                    Spacer()
-                    if let ip = store.resolvedIP, !ip.isEmpty {
-                        Text("解析 IP：\(ip)")
-                            .font(.system(.caption, design: .monospaced))
-                            .foregroundColor(.secondary)
-                    }
-                }
-                Text(diag?.detail ?? "自动区分「中间跳控制面 ICMP 限速」与「端到端路径劣化」：仅当丢包或高延迟持续传递至终点时才判定路径劣化。")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(diag == nil ? Color(nsColor: .controlBackgroundColor) : tint.opacity(0.09))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder((diag == nil ? Color(nsColor: .separatorColor) : tint).opacity(0.45), lineWidth: 0.85)
-        )
-    }
-
-    private func severityIcon(_ severity: MTRDiagnosis.Severity?) -> String {
-        switch severity {
-        case .healthy: return "checkmark.circle.fill"
-        case .rateLimitedIntermediate: return "gauge.with.dots.needle.33percent"
-        case .pathDegraded: return "exclamationmark.triangle.fill"
-        case .targetUnreachable: return "xmark.circle.fill"
-        case .partialBlind: return "eye.slash.fill"
-        case nil: return "point.topleft.down.curvedto.point.bottomright.up"
-        }
-    }
-
-    // MARK: - Hop Table
-
-    private var hopTableCard: some View {
-        let scaleMax = max(store.hops.compactMap(\.stats.maxMs).max() ?? 10.0, 5.0)
-        let suspectHop = store.diagnosis?.suspectHop
-
-        return DiagnosticCard {
-            VStack(spacing: 0) {
-                hopHeader
-                Divider()
-                if store.hops.isEmpty {
-                    VStack(spacing: 6) {
-                        Text("尚无路径跳点数据")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundColor(.secondary)
-                        Text("输入目标主机或 IPv4，点击「开始追踪」发现逐跳路径并采集 Best / Avg / Wrst 延迟分布。")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 150)
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 0) {
-                            ForEach(store.hops) { hop in
-                                hopRow(hop, scaleMax: scaleMax, isSuspect: suspectHop == hop.hop)
-                                Divider().opacity(0.45)
-                            }
+    private var hopTable: some View {
+        let scaleMax = max(store.hops.compactMap { hop in
+            hop.sampledLossPercent == nil ? nil : hop.maxMs
+        }.max() ?? 10, 5)
+        return GeometryReader { geometry in
+            let compact = geometry.size.width < 810
+            ScrollView {
+                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    if let result = store.diagnosis { diagnosis(result) }
+                    Section {
+                        ForEach(store.hops) { hop in
+                            hopRow(hop, scaleMax: scaleMax, compact: compact)
+                            Divider()
                         }
+                    } header: {
+                        hopHeader(compact: compact)
                     }
-                    .frame(minHeight: 160, maxHeight: .infinity)
                 }
             }
         }
+        .diagnosisPanel()
     }
 
-    private var hopHeader: some View {
-        HStack(spacing: 4) {
-            Text("Hop#")
-                .frame(width: 34, alignment: .leading)
-            Text("IP / 主机名")
-                .frame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
-            Text("Loss%")
-                .frame(width: 46, alignment: .trailing)
-            Text("Snt")
-                .frame(width: 34, alignment: .trailing)
-            Text("Last")
-                .frame(width: 44, alignment: .trailing)
-            Text("Avg")
-                .frame(width: 44, alignment: .trailing)
-            Text("Best")
-                .frame(width: 44, alignment: .trailing)
-            Text("Wrst")
-                .frame(width: 44, alignment: .trailing)
-            Text("StDev")
-                .frame(width: 44, alignment: .trailing)
-            Text("延迟区间 (Best–Avg–Wrst)")
-                .frame(minWidth: 88, idealWidth: 124, maxWidth: 156, alignment: .leading)
-                .padding(.leading, 12)
+    private func hopHeader(compact: Bool) -> some View {
+        HStack(alignment: .bottom, spacing: Column.spacing) {
+            Text("跳数").frame(width: Column.hop, alignment: .leading)
+            Text("地址 / 主机名").frame(maxWidth: .infinity, alignment: .leading)
+            Text("丢包率").frame(width: Column.loss, alignment: .trailing)
+            Text("发送").frame(width: Column.sent, alignment: .trailing)
+            VStack(spacing: 4) {
+                Text("延迟（ms）").font(DiagnosticTypography.detail)
+                HStack(spacing: Column.spacing) {
+                    ForEach(compact ? ["最近", "平均", "最大"] : ["最近", "平均", "最小", "最大", "抖动"], id: \.self) { name in
+                        Text(name).frame(width: Column.latency, alignment: .trailing)
+                    }
+                }
+            }
+            if !compact {
+                Text("延迟区间").frame(width: Column.range, alignment: .center)
+                    .help("线段为最小至最大延迟，圆点为平均延迟。")
+            }
         }
-        .font(.caption2.weight(.semibold))
-        .foregroundColor(.secondary)
-        .padding(.bottom, 5)
+        .font(DiagnosticTypography.label)
+        .foregroundStyle(WorkbenchPalette.muted)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(WorkbenchPalette.canvas)
     }
 
-    private func hopRow(_ hop: MTRHopItem, scaleMax: Double, isSuspect: Bool) -> some View {
-        HStack(spacing: 4) {
-            HStack(spacing: 2) {
-                Text("\(hop.hop)")
-                    .font(.system(.caption, design: .monospaced).weight(.semibold).monospacedDigit())
+    private func hopRow(_ hop: MTRHopItem, scaleMax: Double, compact: Bool) -> some View {
+        let suspect = store.diagnosis?.suspectHop == hop.hop
+        let loss = hop.sampledLossPercent
+        let last = loss == nil ? nil : hop.lastMs
+        let average = loss == nil ? nil : hop.avgMs
+        let best = loss == nil ? nil : hop.minMs
+        let worst = loss == nil ? nil : hop.maxMs
+        let jitter = loss == nil ? nil : hop.stdDevMs
+        let bar = MTRLatencyRangeBar(best: best, avg: average, worst: worst,
+                                     lossPercent: loss, scaleMax: scaleMax)
+        return HStack(spacing: Column.spacing) {
+            HStack(spacing: 3) {
+                Text("\(hop.hop)").monospacedDigit().fontWeight(.semibold)
                 if hop.isTarget {
-                    Image(systemName: "flag.fill")
-                        .font(.system(size: 8.5))
-                        .foregroundColor(.accentColor)
-                        .help("目标终点")
+                    Image(systemName: "flag.fill").foregroundStyle(WorkbenchPalette.accent).help("目标终点")
+                } else if suspect {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange).help("关注跳点")
                 }
             }
-            .frame(width: 34, alignment: .leading)
-
-            VStack(alignment: .leading, spacing: 1) {
-                HStack(spacing: 4) {
-                    Text(hop.ip ?? "*（无 ICMP 回应）")
-                        .font(.system(.caption, design: .monospaced).weight(.medium))
-                        .foregroundColor(hop.ip == nil ? .secondary : .primary)
-                        .lineLimit(1)
-                    if isSuspect {
-                        DiagnosticPill(text: "关注跳", tint: .orange)
+            .frame(width: Column.hop, alignment: .leading)
+            VStack(alignment: .leading, spacing: 3) {
+                if let ip = hop.ip {
+                    Text(ip).font(DiagnosticTypography.mono.weight(.medium)).textSelection(.enabled)
+                    if let host = hop.hostname, !host.isEmpty, host != ip {
+                        Text(host)
+                            .font(DiagnosticTypography.monoDetail)
+                            .foregroundStyle(WorkbenchPalette.muted)
+                            .truncationMode(.middle)
+                            .help(host)
                     }
+                } else {
+                    Text("\(Text("*").font(DiagnosticTypography.mono)) 无回应")
+                        .foregroundStyle(WorkbenchPalette.muted)
+                        .help("此跳未返回路径探测响应。")
                 }
-                if let host = hop.hostname, !host.isEmpty, host != hop.ip {
-                    Text(host)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
+                if compact, average != nil { bar.frame(height: 8) }
             }
-            .frame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
-
-            Text(String(format: "%.1f%%", hop.stats.lossPercent))
-                .font(.system(.caption, design: .monospaced).monospacedDigit())
-                .foregroundColor(hop.stats.lossPercent >= 10 ? .red : (hop.stats.lossPercent > 0 ? .orange : .primary))
-                .frame(width: 46, alignment: .trailing)
-
-            Text("\(hop.stats.sent)")
-                .font(.system(.caption, design: .monospaced).monospacedDigit())
-                .frame(width: 34, alignment: .trailing)
-
-            hopRTTCell(hop.stats.lastMs, width: 44)
-            hopRTTCell(hop.stats.avgMs, width: 44)
-            hopRTTCell(hop.stats.minMs, width: 44)
-            hopRTTCell(hop.stats.maxMs, width: 44)
-            hopRTTCell(hop.stats.stdDevMs, width: 44)
-
-            MTRLatencyRangeBar(
-                best: hop.stats.minMs,
-                avg: hop.stats.avgMs,
-                worst: hop.stats.maxMs,
-                lossPercent: hop.stats.lossPercent,
-                scaleMax: scaleMax
-            )
-            .frame(minWidth: 88, idealWidth: 124, maxWidth: 156, minHeight: 16, maxHeight: 16)
-            .padding(.leading, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            DiagnosticLossText(percent: loss)
+                .frame(width: Column.loss, alignment: .trailing)
+            Text(loss.map { _ in String(hop.stats.sent) } ?? "—")
+                .monospacedDigit()
+                .foregroundStyle(loss == nil ? WorkbenchPalette.muted : WorkbenchPalette.ink)
+                .frame(width: Column.sent, alignment: .trailing)
+            hopRTTCell(last)
+            hopRTTCell(average)
+            if !compact { hopRTTCell(best) }
+            hopRTTCell(worst)
+            if !compact { hopRTTCell(jitter) }
+            if !compact { bar.frame(width: Column.range, height: 16) }
         }
-        .padding(.vertical, 4)
-        .background(isSuspect ? Color.orange.opacity(0.06) : Color.clear)
+        .lineLimit(1)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(suspect ? Color.orange.opacity(0.08) : Color.clear)
+        .contentShape(Rectangle())
         .contextMenu {
             if let ip = hop.ip {
-                Button("复制跳点 IP：\(ip)") { _ = DiagnosticExporterUI.copyText(ip) }
-                Button("送该跳点去 PingTop") { onSendToPingTop(ip) }
-                Button("送该跳点去 Nmap") { onSendToNmap(ip) }
-                Button("送该跳点去联合取证") { onSendToJoint(ip) }
+                let sendHop = hopTransferAction(for: ip)
+                Button("复制跳点 IP") { _ = DiagnosticExporterUI.copyText(ip) }
+                Divider()
+                Button("发送到\(WorkbenchTab.pingTop.title)") { sendHop(.pingTop) }
+                Button("发送到\(WorkbenchTab.nmap.title)") { sendHop(.nmap) }
+                Button("发送到\(WorkbenchTab.joint.title)") { sendHop(.joint) }
             }
         }
     }
 
-    private func hopRTTCell(_ value: Double?, width: CGFloat) -> some View {
+    private func hopRTTCell(_ value: Double?) -> some View {
         Text(value.map { String(format: "%.1f", $0) } ?? "—")
-            .font(.system(.caption, design: .monospaced).monospacedDigit())
-            .foregroundColor(value == nil ? .secondary : .primary)
-            .frame(width: width, alignment: .trailing)
-            .lineLimit(1)
+            .monospacedDigit()
+            .foregroundStyle(value == nil ? WorkbenchPalette.muted : WorkbenchPalette.ink)
+            .frame(width: Column.latency, alignment: .trailing)
     }
 
-    // MARK: - Bottom Bar (CLI Preview + Cross-Tab Jumps)
+    func sendHeaderTarget(to tab: WorkbenchTab) {
+        guard let target = activeTargetForTransfer else { return }
+        onTransfer(tab, target, store.selectedInterface)
+    }
 
-    private var bottomBar: some View {
-        VStack(spacing: 6) {
-            CommandPreviewBar(title: "等效 CLI", command: fullEquivalentCLI)
-
-            HStack(spacing: 8) {
-                Text("跨页签流转")
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-
-                Button("送去 PingTop") {
-                    if let t = activeTargetForTransfer { onSendToPingTop(t) }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(activeTargetForTransfer == nil)
-
-                Button("送去 Nmap") {
-                    if let t = activeTargetForTransfer { onSendToNmap(t) }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(activeTargetForTransfer == nil)
-
-                Button("送去联合取证") {
-                    if let t = activeTargetForTransfer { onSendToJoint(t) }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(activeTargetForTransfer == nil)
-
-                Spacer()
-            }
-        }
+    func hopTransferAction(for ip: String) -> (WorkbenchTab) -> Void {
+        let interface = store.samplingInterface
+        return { [onTransfer] tab in onTransfer(tab, ip, interface) }
     }
 
     private var activeTargetForTransfer: String? {
         let trimmed = store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        return store.resolvedIP
+        return trimmed.isEmpty ? nil : trimmed
     }
 
     private var fullEquivalentCLI: String {
-        let target = store.resolvedIP
-            ?? (store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? "<target>"
-                : store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines))
-        let mtrCycles = store.roundLimit.map { "-c \($0)" } ?? "-c 100"
-        let ifaceFlag = store.selectedInterface.flatMap { try? TargetValidator.validateInterface($0) }.map { " -I \($0)" } ?? ""
-        if store.activeEngineMode == .mtrJSON && store.canUseUnprivilegedMtr {
-            return store.equivalentCommandPreview
-        }
-        return "\(store.equivalentCommandPreview)  |  等效复核: mtr -rw \(mtrCycles)\(ifaceFlag) \(target)"
+        store.samplingCommand ?? store.equivalentCommandPreview
     }
 }
-
-// MARK: - Hop Latency Range Bar
 
 private struct MTRLatencyRangeBar: View {
     let best: Double?
     let avg: Double?
     let worst: Double?
-    let lossPercent: Double
+    let lossPercent: Double?
     let scaleMax: Double
 
     var body: some View {
-        GeometryReader { geo in
-            let width = max(geo.size.width, 10)
-            let safeScale = max(scaleMax, 1.0)
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.secondary.opacity(0.16))
-                    .frame(height: 6)
+        if let best, let avg, let worst, let lossPercent {
+            GeometryReader { geo in
+                let width = max(geo.size.width, 10)
+                let safeScale = max(scaleMax, 1.0)
+                let startRatio = min(max(best / safeScale, 0), 1)
+                let endRatio = min(max(worst / safeScale, startRatio), 1)
+                let avgRatio = min(max(avg / safeScale, startRatio), endRatio)
+                let xStart = min(CGFloat(startRatio) * width, width - 4)
+                let barWidth = max(4, CGFloat(endRatio) * width - xStart)
+                let xAvg = min(max(CGFloat(avgRatio) * width, 3), width - 3)
+                let barColor: Color = lossPercent >= 10 ? .red : (avg >= 50 ? .orange : .green)
 
-                if let best, let avg, let worst {
-                    let startRatio = min(max(best / safeScale, 0), 1)
-                    let endRatio = min(max(worst / safeScale, startRatio), 1)
-                    let avgRatio = min(max(avg / safeScale, startRatio), endRatio)
-                    let xStart = CGFloat(startRatio) * width
-                    let barWidth = max(4, CGFloat(endRatio - startRatio) * width)
-                    let xAvg = min(max(CGFloat(avgRatio) * width, 3), width - 3)
-                    let barColor: Color = lossPercent >= 10 ? .red : (avg >= 50 ? .orange : .green)
-
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(WorkbenchPalette.line)
+                        .frame(height: 4)
                     Capsule()
                         .fill(barColor.opacity(0.75))
-                        .frame(width: min(barWidth, width - xStart), height: 6)
+                        .frame(width: min(barWidth, width - xStart), height: 4)
                         .offset(x: xStart)
-
                     Circle()
-                        .fill(Color.primary)
+                        .fill(WorkbenchPalette.ink)
                         .frame(width: 6, height: 6)
-                        .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 1))
+                        .overlay(Circle().strokeBorder(WorkbenchPalette.surface, lineWidth: 1))
                         .offset(x: xAvg - 3)
                 }
+                .frame(maxHeight: .infinity)
             }
-            .frame(maxHeight: .infinity)
+            .help(String(format: "最小 %.2f ms · 平均 %.2f ms · 最大 %.2f ms", best, avg, worst))
+        } else {
+            Text("—").foregroundStyle(WorkbenchPalette.muted).help("暂无有效延迟样本")
         }
-        .help(tooltipText)
     }
+}
 
-    private var tooltipText: String {
-        guard let best, let avg, let worst else { return "暂无有效 RTT 样本" }
-        return String(format: "Best: %.2f ms · Avg: %.2f ms · Wrst: %.2f ms", best, avg, worst)
+extension MTRDiagnosis.Severity {
+    var tint: Color {
+        switch self {
+        case .healthy: return .green
+        case .rateLimitedIntermediate: return WorkbenchPalette.accent
+        case .pathDegraded, .partialBlind: return .orange
+        case .targetUnreachable: return .red
+        }
     }
 }

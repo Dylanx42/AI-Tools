@@ -102,6 +102,19 @@ enum NmapScanError: LocalizedError, Equatable {
 }
 
 enum NmapXMLParser {
+    static func parseProcessOutput(_ output: ProcessRunResult) throws -> NmapScanResult {
+        guard output.terminationReason == .exit, output.exitCode == 0, !output.stdout.isEmpty else {
+            let message = output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
+            let status = output.terminationReason == .exit ? "退出码 \(output.exitCode)" : "终止信号 \(output.exitCode)"
+            throw NmapScanError.processFailed(message.isEmpty ? "nmap 端口核验失败（\(status)）。" : message)
+        }
+        return try NmapXMLParser.parse(
+            output.stdout,
+            commandLine: ([output.executablePath] + output.arguments).joined(separator: " "),
+            engineLabel: "nmap（原生 XML）"
+        )
+    }
+
     static func parse(_ data: Data, commandLine: String = "", engineLabel: String = "nmap") throws -> NmapScanResult {
         guard !data.isEmpty else {
             throw NmapScanError.invalidXML("输出内容为空")
@@ -772,6 +785,7 @@ final class NmapStore: ObservableObject {
     }
 
     @Published private(set) var isScanning: Bool = false
+    private(set) var resultInterface: String?
     @Published private(set) var result: NmapScanResult?
     @Published var pendingConfirmationWarning: String? {
         didSet {
@@ -994,24 +1008,10 @@ final class NmapStore: ObservableObject {
                     handle: localHandle
                 )
                 guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
-                if !output.stdout.isEmpty {
-                    do {
-                        let parsed = try NmapXMLParser.parse(
-                            output.stdout,
-                            commandLine: ([nmapURL.path] + args).joined(separator: " "),
-                            engineLabel: "nmap（原生 XML）"
-                        )
-                        guard activeRunID == runID else { return }
-                        result = parsed
-                        return
-                    } catch {
-                        if output.exitCode == 0 {
-                            throw error
-                        }
-                    }
-                }
-                let stderrMsg = output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw NmapScanError.processFailed(stderrMsg.isEmpty ? "nmap 执行失败（退出码 \(output.exitCode)）。" : stderrMsg)
+                let parsed = try NmapXMLParser.parseProcessOutput(output)
+                resultInterface = validInterface
+                result = parsed
+                return
             }
 
             // Fallback when nmap binary is absent.
@@ -1092,6 +1092,7 @@ final class NmapStore: ObservableObject {
                 let hosts = discoveredHosts.compactMap { $0 }
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000.0
                 let upCount = hosts.filter { $0.status == "up" }.count
+                resultInterface = validInterface
                 result = NmapScanResult(
                     commandLine: commandPreview,
                     engineLabel: "内置无特权 ICMP 发现（未安装 nmap）",
@@ -1108,6 +1109,7 @@ final class NmapStore: ObservableObject {
                 )
                 guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
                 let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000.0
+                resultInterface = validInterface
                 result = NmapScanResult(
                     commandLine: commandPreview,
                     engineLabel: "内置 TCP Connect 探测（未安装 nmap）",
@@ -1137,6 +1139,7 @@ final class NmapStore: ObservableObject {
         store.selectedPreset = .opsCommon
         store.portSpec = "22,443,10050"
         store.selectedInterface = "en8"
+        store.resultInterface = store.selectedInterface
         store.result = NmapScanResult(
             commandLine: "nmap -n -sT -p 22,443,10050 -e en8 -oX - -- 10.20.88.10",
             engineLabel: "nmap（原生 XML）",

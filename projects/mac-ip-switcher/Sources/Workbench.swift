@@ -1,86 +1,6 @@
 import AppKit
+import Combine
 import SwiftUI
-
-@MainActor final class QuickEntry: NSViewController {
-    private let stack = NSStackView()
-    private(set) var shortcuts: [NSButton] = []
-    var choose: (Preset) -> Void = { _ in }
-    var open: () -> Void = {}
-    var openTab: (Int) -> Void = { _ in }
-    var restore: () -> Void = {}
-    var settings: () -> Void = {}
-    private var presets: [Preset] = []
-    private struct QuickSnapshot: Equatable {
-        let label: String
-        let address: String
-        let presets: [Preset]
-        let unread: Bool
-        let canRestore: Bool
-    }
-    private var snapshot: QuickSnapshot?
-
-    override func loadView() {
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 9
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 18, bottom: 16, right: 18)
-        view = stack
-    }
-
-    func update(_ service: Service?, presets: [Preset], unread: Bool, canRestore: Bool) {
-        _ = view
-        let address = service.flatMap { $0.devicePresent && $0.linkActive != false ? $0.current.address : nil } ?? ""
-        let display = QuickSnapshot(label: service?.displayName ?? "尚未选择有线网卡", address: address,
-                                   presets: Array(presets.prefix(2)), unread: unread, canRestore: canRestore)
-        guard display != snapshot else { return }
-        snapshot = display
-        for child in stack.arrangedSubviews { child.removeFromSuperview() }
-        shortcuts = []; self.presets = display.presets
-
-        let name = NSTextField(labelWithString: display.label)
-        name.font = .systemFont(ofSize: 15, weight: .semibold)
-        stack.addArrangedSubview(name)
-        stack.addArrangedSubview(NSTextField(labelWithString: "运行 IPv4　\(address.isEmpty ? "暂无" : address)"))
-
-        for (i, preset) in self.presets.enumerated() {
-            let button = NSButton(title: "\(preset.name)　\(preset.address)  ›", target: self, action: #selector(pick(_:)))
-            button.tag = i; button.bezelStyle = .recessed
-            shortcuts.append(button); stack.addArrangedSubview(button)
-        }
-
-        let moduleButtons: [(String, Int)] = [
-            ("PingTop", 1),
-            ("MTR", 2),
-            ("Nmap", 3),
-            ("联合取证", 4)
-        ]
-        let moduleRow = NSStackView(views: moduleButtons.map { title, tab in
-            let button = NSButton(title: title, target: self, action: #selector(openModuleTab(_:)))
-            button.tag = tab
-            button.bezelStyle = .recessed
-            button.controlSize = .small
-            return button
-        })
-        moduleRow.orientation = .horizontal
-        moduleRow.spacing = 6
-        stack.addArrangedSubview(moduleRow)
-
-        let open = NSButton(title: unread ? "打开工作台 · 有新结果" : "打开工作台", target: self, action: #selector(openClicked))
-        open.keyEquivalent = "\r"
-        let actions = NSStackView(views: [open])
-        if canRestore { actions.addArrangedSubview(NSButton(title: "恢复…", target: self, action: #selector(restoreClicked))) }
-        actions.addArrangedSubview(NSButton(image: NSImage(systemSymbolName: "gearshape", accessibilityDescription: "设置")!,
-                                           target: self, action: #selector(settingsClicked)))
-        stack.addArrangedSubview(actions)
-        preferredContentSize = NSSize(width: max(320, stack.fittingSize.width), height: stack.fittingSize.height)
-    }
-
-    @objc private func pick(_ sender: NSButton) { if presets.indices.contains(sender.tag) { choose(presets[sender.tag]) } }
-    @objc private func openModuleTab(_ sender: NSButton) { openTab(sender.tag) }
-    @objc private func openClicked() { open() }
-    @objc private func restoreClicked() { restore() }
-    @objc private func settingsClicked() { settings() }
-}
 
 struct ReturnFocus {
     private(set) var operation: UUID?
@@ -105,13 +25,20 @@ struct ReturnFocus {
     let destination = NSTextField(), nextHop = NSTextField()
     let current = NSTextField(wrappingLabelWithString: "")
     let targetText = NSTextField(wrappingLabelWithString: "")
-    private var editorRows: [NSView] = []
+    private var editor: NSStackView!
+    private var manualFields: NSStackView!
+    private var review: NSView!
+    private var reviewFields: NSStackView!
+    private let reviewHeading = NSTextField(labelWithString: "")
+    private var timelineCard: NSView!
     let preview = NSTextField(wrappingLabelWithString: "")
     let timeline = NSTextField(wrappingLabelWithString: "")
     let note = NSTextField(wrappingLabelWithString: "")
-    let primary = NSButton(), secondary = NSButton(), adjust = NSButton(), details = NSButton(checkboxWithTitle: "详细信息", target: nil, action: nil)
+    let primary = WorkbenchPrimaryButton()
+    let secondary = NSButton(), adjust = NSButton(), details = NSButton(checkboxWithTitle: "详细信息", target: nil, action: nil)
     let detailText = NSTextField(wrappingLabelWithString: "")
     private let advanced = NSStackView()
+    private let emptyPresets = NSTextField(labelWithString: "暂无预设")
     let restoreButton = NSButton(), routeUndo = NSButton(), probeButton = NSButton(), history = NSButton(), newButton = NSButton()
     let copyButton = NSButton(), deleteButton = NSButton()
     var onDevice: (String) -> Void = { _ in }
@@ -130,7 +57,16 @@ struct ReturnFocus {
     private(set) var interfaceContext = DiagnosticInterfaceContext()
     private(set) var selectedTabIndex: Int = 0
 
-    private var tabButtons: [NSButton] = []
+    private let selection = WorkbenchSelection()
+    private let diagnosticNotice = NSTextField(wrappingLabelWithString: "")
+    private var diagnosticNoticeRow: NSView!
+    private var diagnosticNoticeHeight: NSLayoutConstraint!
+    private var interfaceChanges: AnyCancellable?
+    private var diagnosticSelectionChanges: AnyCancellable?
+    private var actionNotice: String?
+    private var interfaceWarning: String?
+    private var hasDiagnosticSnapshot = false
+    private var usesPreviewFixtures = false
     private var tabViews: [NSView] = []
     private var pingTopHost: NSHostingView<PingTopView>!
     private var mtrHost: NSHostingView<MTRView>!
@@ -145,184 +81,59 @@ struct ReturnFocus {
 
     override init() {
         super.init()
-        window.title = "网络工程师综合工作台"
-        window.subtitle = "IP 快捷设置 " + RunningBuild.version
+        window.title = "网络工作台"
+        window.titlebarAppearsTransparent = true
         window.isReleasedWhenClosed = false
         window.contentMinSize = NSSize(width: 676, height: 520)
         window.delegate = self
 
-        let root = NSView()
+        let root = WorkbenchSurface(fill: WorkbenchPalette.paper)
         window.contentView = root
 
-        // Top 5-Tab Bar
-        let tabBarStack = NSStackView()
-        tabBarStack.orientation = .horizontal
-        tabBarStack.alignment = .centerY
-        tabBarStack.spacing = 6
-        tabBarStack.edgeInsets = NSEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
-
-        let tabTitles = ["⌘1 网卡与路由", "⌘2 PingTop", "⌘3 MTR 路径", "⌘4 Nmap 端口", "⌘5 联合取证"]
-        for (idx, label) in tabTitles.enumerated() {
-            let tabButton = NSButton(title: label, target: self, action: #selector(tabClicked(_:)))
-            tabButton.tag = idx
-            tabButton.bezelStyle = .recessed
-            tabButton.setButtonType(.pushOnPushOff)
-            tabButton.font = .systemFont(ofSize: 12.5, weight: .medium)
-            tabButton.state = idx == 0 ? .on : .off
-            tabButton.setContentCompressionResistancePriority(.required, for: .horizontal)
-            tabButtons.append(tabButton)
-            tabBarStack.addArrangedSubview(tabButton)
-        }
-        tabBarStack.addArrangedSubview(NSView())
-
-        let topDivider = NSBox()
-        topDivider.boxType = .separator
-
+        let navigation = makeHostingView(WorkbenchNavigation(selection: selection) { [weak self] tab in
+            self?.selectTab(tab)
+        })
         let contentContainer = NSView()
-        for view in [tabBarStack, topDivider, contentContainer] {
+        let notice = WorkbenchSurface(fill: WorkbenchPalette.selection)
+        diagnosticNotice.textColor = WorkbenchPalette.text
+        diagnosticNotice.font = .systemFont(ofSize: 12, weight: .medium)
+        diagnosticNotice.maximumNumberOfLines = 2
+        diagnosticNotice.translatesAutoresizingMaskIntoConstraints = false
+        let dismiss = NSButton(title: "关闭", target: self, action: #selector(dismissDiagnosticNotice))
+        dismiss.isBordered = false
+        dismiss.setAccessibilityLabel("关闭提示")
+        dismiss.translatesAutoresizingMaskIntoConstraints = false
+        notice.addSubview(diagnosticNotice)
+        notice.addSubview(dismiss)
+        diagnosticNoticeRow = notice
+        notice.isHidden = true
+        diagnosticNoticeHeight = notice.heightAnchor.constraint(equalToConstant: 0)
+        window.backgroundColor = WorkbenchPalette.paper
+        for view in [navigation, notice, contentContainer] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
         NSLayoutConstraint.activate([
-            tabBarStack.topAnchor.constraint(equalTo: root.topAnchor),
-            tabBarStack.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            tabBarStack.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            topDivider.topAnchor.constraint(equalTo: tabBarStack.bottomAnchor),
-            topDivider.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            topDivider.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            topDivider.heightAnchor.constraint(equalToConstant: 1),
-            contentContainer.topAnchor.constraint(equalTo: topDivider.bottomAnchor),
+            navigation.topAnchor.constraint(equalTo: root.topAnchor),
+            navigation.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            navigation.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            navigation.heightAnchor.constraint(equalToConstant: WorkbenchNavigation.height),
+            diagnosticNoticeHeight,
+            notice.topAnchor.constraint(equalTo: navigation.bottomAnchor),
+            notice.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            notice.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            diagnosticNotice.leadingAnchor.constraint(equalTo: notice.leadingAnchor, constant: 18),
+            diagnosticNotice.trailingAnchor.constraint(equalTo: dismiss.leadingAnchor, constant: -12),
+            diagnosticNotice.centerYAnchor.constraint(equalTo: notice.centerYAnchor),
+            dismiss.trailingAnchor.constraint(equalTo: notice.trailingAnchor, constant: -16),
+            dismiss.centerYAnchor.constraint(equalTo: notice.centerYAnchor),
+            contentContainer.topAnchor.constraint(equalTo: notice.bottomAnchor),
             contentContainer.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             contentContainer.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             contentContainer.bottomAnchor.constraint(equalTo: root.bottomAnchor)
         ])
 
-        // Tab 0: 1.3.0 Wired IPv4 & Temporary Route Workbench
-        let networkTab = NSView()
-        let side = NSStackView(), body = NSStackView()
-        for stack in [side, body, presets] {
-            stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 9
-        }
-        func title(_ text: String, in stack: NSStackView) {
-            let label = NSTextField(labelWithString: text)
-            label.font = .systemFont(ofSize: 14, weight: .semibold)
-            stack.addArrangedSubview(label)
-        }
-        func button(_ control: NSButton, _ title: String, _ selector: Selector) {
-            control.title = title; control.bezelStyle = .rounded; control.target = self; control.action = selector
-        }
-        side.edgeInsets = NSEdgeInsets(top: 18, left: 12, bottom: 16, right: 12)
-        title("有线网卡", in: side)
-        devices.target = self; devices.action = #selector(selectDevice)
-        devices.widthAnchor.constraint(equalToConstant: 166).isActive = true
-        side.addArrangedSubview(devices)
-        title("已存预设", in: side); side.addArrangedSubview(presets)
-        for (control, label, selector) in [(newButton, "新建方案", #selector(newClick)), (history, "最近一次结果", #selector(historyClick)),
-                                           (restoreButton, "恢复上次配置…", #selector(restoreClick))] {
-            button(control, label, selector); side.addArrangedSubview(control)
-        }
-
-        body.edgeInsets = NSEdgeInsets(top: 18, left: 18, bottom: 14, right: 18)
-        func wide(_ view: NSView, in stack: NSStackView) {
-            stack.addArrangedSubview(view)
-            view.widthAnchor.constraint(equalTo: body.widthAnchor, constant: -36).isActive = true
-        }
-        func row(_ name: String, _ field: NSTextField, _ placeholder: String) -> NSStackView {
-            let label = NSTextField(labelWithString: name)
-            label.widthAnchor.constraint(equalToConstant: 74).isActive = true
-            field.placeholderString = placeholder
-            field.setAccessibilityLabel(name)
-            field.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let stack = NSStackView(views: [label, field])
-            stack.alignment = .firstBaseline
-            return stack
-        }
-        title("当前配置", in: body); wide(current, in: body)
-
-        let diagLabel = NSTextField(labelWithString: "快捷诊断")
-        diagLabel.font = .systemFont(ofSize: 12)
-        diagLabel.textColor = .secondaryLabelColor
-        let diagButtons: [(String, Int)] = [
-            ("送去 PingTop", 1),
-            ("MTR", 2),
-            ("Nmap", 3),
-            ("联合取证", 4)
-        ]
-        let quickDiagStack = NSStackView(views: [diagLabel] + diagButtons.map { label, tabIdx in
-            let btn = NSButton(title: label, target: self, action: #selector(quickDiagClick(_:)))
-            btn.tag = tabIdx
-            btn.bezelStyle = .recessed
-            btn.controlSize = .small
-            return btn
-        })
-        quickDiagStack.orientation = .horizontal
-        quickDiagStack.alignment = .centerY
-        quickDiagStack.spacing = 6
-        body.addArrangedSubview(quickDiagStack)
-
-        title("目标配置", in: body)
-        mode.target = self; mode.action = #selector(modeChanged)
-        body.addArrangedSubview(mode); editorRows.append(mode)
-        wide(targetText, in: body)
-        for (label, field, hint) in [("IP 地址", address, "IPv4"), ("掩码", mask, "255.255.255.0"),
-                                     ("网关", gateway, "可留空"), ("保存为", saveName, "可选预设名称")] {
-            let input = row(label, field, hint)
-            wide(input, in: body); editorRows.append(input)
-        }
-        title("临时路由", in: body)
-        for (label, field, hint) in [("目的", destination, "可选 · IPv4 或 CIDR"), ("下一跳", nextHop, "所选有线接口上的直连 IPv4")] {
-            let input = row(label, field, hint); wide(input, in: body); editorRows.append(input)
-        }
-        wide(preview, in: body)
-        title("操作时间线", in: body); wide(timeline, in: body); wide(note, in: body)
-        note.textColor = .secondaryLabelColor
-        button(refreshButton, "刷新状态", #selector(refreshClick))
-        body.addArrangedSubview(refreshButton)
-        details.target = self; details.action = #selector(toggleDetails); body.addArrangedSubview(details)
-        advanced.orientation = .vertical; advanced.alignment = .leading; advanced.spacing = 6
-        for (control, label, selector) in [(probeButton, "仅验证系统授权…", #selector(probeClick)),
-                                            (routeUndo, "核对并撤销路由…", #selector(undoClick)),
-                                            (copyButton, "复制诊断摘要", #selector(copyClick)),
-                                            (deleteButton, "删除所选预设…", #selector(deleteClick))] {
-            button(control, label, selector)
-        }
-        body.addArrangedSubview(advanced)
-        wide(detailText, in: advanced)
-        advanced.addArrangedSubview(NSStackView(views: [probeButton, routeUndo]))
-        advanced.addArrangedSubview(NSStackView(views: [copyButton, deleteButton]))
-        advanced.isHidden = true
-
-        func scroller(_ stack: NSStackView) -> NSScrollView {
-            let scroll = NSScrollView()
-            scroll.drawsBackground = false; scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true
-            let doc = FlippedView()
-            scroll.documentView = doc
-            doc.translatesAutoresizingMaskIntoConstraints = false
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            doc.addSubview(stack)
-            NSLayoutConstraint.activate([doc.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
-                stack.topAnchor.constraint(equalTo: doc.topAnchor), stack.leadingAnchor.constraint(equalTo: doc.leadingAnchor),
-                stack.trailingAnchor.constraint(equalTo: doc.trailingAnchor), stack.bottomAnchor.constraint(equalTo: doc.bottomAnchor)])
-            return scroll
-        }
-        let left = scroller(side), right = scroller(body)
-        let divider = NSBox(); divider.boxType = .separator
-        button(primary, "预览方案", #selector(primaryClick)); primary.keyEquivalent = "\r"
-        button(adjust, "调整方案", #selector(reviseClick))
-        button(secondary, "取消方案", #selector(backClick))
-        let bar = NSStackView(views: [adjust, secondary, primary])
-        for v in [left, divider, right, bar] { networkTab.addSubview(v); v.translatesAutoresizingMaskIntoConstraints = false }
-        NSLayoutConstraint.activate([
-            left.leadingAnchor.constraint(equalTo: networkTab.leadingAnchor), left.widthAnchor.constraint(equalToConstant: 198),
-            left.topAnchor.constraint(equalTo: networkTab.topAnchor), left.bottomAnchor.constraint(equalTo: networkTab.bottomAnchor),
-            divider.leadingAnchor.constraint(equalTo: left.trailingAnchor), divider.widthAnchor.constraint(equalToConstant: 1),
-            divider.topAnchor.constraint(equalTo: networkTab.topAnchor), divider.bottomAnchor.constraint(equalTo: networkTab.bottomAnchor),
-            right.leadingAnchor.constraint(equalTo: divider.trailingAnchor), right.trailingAnchor.constraint(equalTo: networkTab.trailingAnchor),
-            right.topAnchor.constraint(equalTo: networkTab.topAnchor), right.bottomAnchor.constraint(equalTo: bar.topAnchor, constant: -8),
-            bar.trailingAnchor.constraint(equalTo: networkTab.trailingAnchor, constant: -18), bar.bottomAnchor.constraint(equalTo: networkTab.bottomAnchor, constant: -12)
-        ])
-
-        // Tabs 1..4: SwiftUI + Swift Charts Workbench Views
+        let networkTab = makeNetworkTab()
         pingTopHost = makeHostingView(makePingTopView())
         mtrHost = makeHostingView(makeMTRView())
         nmapHost = makeHostingView(makeNmapView())
@@ -342,17 +153,325 @@ struct ReturnFocus {
         }
 
         window.initialFirstResponder = devices
-        let order: [NSView] = [devices, mode, address, mask, gateway, saveName, destination, nextHop, details, adjust, secondary, primary]
+        let order: [NSView] = [devices, newButton, history, restoreButton, routeUndo, refreshButton,
+                               mode, address, mask, gateway, saveName, destination, nextHop,
+                               details, probeButton, copyButton, deleteButton, adjust, secondary, primary]
         for (view, next) in zip(order, order.dropFirst()) { view.nextKeyView = next }
+        primary.nextKeyView = devices
         window.center()
 
         installKeyboardMonitor()
+        observeDiagnosticInterfaces()
     }
 
     deinit {
         if let monitor = keyMonitor {
             NSEvent.removeMonitor(monitor)
         }
+    }
+
+    private func makeNetworkTab() -> NSView {
+        let tab = NSView()
+        let left = WorkbenchSurface(fill: WorkbenchPalette.sidebar)
+        let commands = WorkbenchSurface(fill: WorkbenchPalette.paper)
+        let divider = WorkbenchSurface(fill: WorkbenchPalette.border)
+        let footerLine = WorkbenchSurface(fill: WorkbenchPalette.border)
+        let sidebar = scrollColumn(makeSidebar(), margin: 14)
+        let body = scrollColumn(makeNetworkForm(), margin: 22, limit: 620)
+        let footer = makeFooter()
+
+        for view in [left, divider, body, commands] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            tab.addSubview(view)
+        }
+        left.addSubview(sidebar)
+        commands.addSubview(footerLine)
+        commands.addSubview(footer)
+        for view in [sidebar, footerLine, footer] { view.translatesAutoresizingMaskIntoConstraints = false }
+        constrainColumn(footer, in: commands, margin: 22, limit: 620)
+        NSLayoutConstraint.activate([
+            left.leadingAnchor.constraint(equalTo: tab.leadingAnchor),
+            left.topAnchor.constraint(equalTo: tab.topAnchor),
+            left.bottomAnchor.constraint(equalTo: tab.bottomAnchor),
+            left.widthAnchor.constraint(equalToConstant: 176),
+            sidebar.leadingAnchor.constraint(equalTo: left.leadingAnchor),
+            sidebar.trailingAnchor.constraint(equalTo: left.trailingAnchor),
+            sidebar.topAnchor.constraint(equalTo: left.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: left.bottomAnchor),
+            divider.leadingAnchor.constraint(equalTo: left.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: tab.topAnchor),
+            divider.bottomAnchor.constraint(equalTo: tab.bottomAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
+            body.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+            body.trailingAnchor.constraint(equalTo: tab.trailingAnchor),
+            body.topAnchor.constraint(equalTo: tab.topAnchor),
+            body.bottomAnchor.constraint(equalTo: commands.topAnchor),
+            commands.leadingAnchor.constraint(equalTo: body.leadingAnchor),
+            commands.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            commands.bottomAnchor.constraint(equalTo: tab.bottomAnchor),
+            footerLine.leadingAnchor.constraint(equalTo: commands.leadingAnchor),
+            footerLine.trailingAnchor.constraint(equalTo: commands.trailingAnchor),
+            footerLine.topAnchor.constraint(equalTo: commands.topAnchor),
+            footerLine.heightAnchor.constraint(equalToConstant: 1),
+            footer.topAnchor.constraint(equalTo: footerLine.bottomAnchor, constant: 9),
+            footer.bottomAnchor.constraint(equalTo: commands.bottomAnchor, constant: -10)
+        ])
+        return tab
+    }
+
+    private func makeSidebar() -> NSStackView {
+        let sidebar = column(spacing: 20)
+        let adapter = column(spacing: 6)
+        adapter.addArrangedSubview(caption("有线网卡"))
+        devices.addItem(withTitle: "未连接")
+        devices.target = self
+        devices.action = #selector(selectDevice)
+        devices.setAccessibilityLabel("选择有线网卡")
+        devices.cell?.lineBreakMode = .byTruncatingTail
+        devices.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        adapter.addFullWidth(devices)
+        sidebar.addFullWidth(adapter)
+
+        let library = column(spacing: 6)
+        library.addArrangedSubview(caption("预设"))
+        emptyPresets.font = .systemFont(ofSize: 12)
+        emptyPresets.textColor = WorkbenchPalette.secondary
+        library.addArrangedSubview(emptyPresets)
+        presets.orientation = .vertical
+        presets.alignment = .leading
+        presets.spacing = 3
+        presets.isHidden = true
+        library.addFullWidth(presets)
+        configure(newButton, "新建方案", #selector(newClick), icon: "plus", quiet: true)
+        library.addArrangedSubview(newButton)
+        sidebar.addFullWidth(library)
+
+        let recovery = column(spacing: 6)
+        recovery.addArrangedSubview(caption("历史与恢复"))
+        configure(history, "最近一次结果", #selector(historyClick), icon: "clock", quiet: true)
+        configure(restoreButton, "恢复上次配置…", #selector(restoreClick), icon: "arrow.uturn.backward", quiet: true)
+        configure(routeUndo, "撤销受管路由…", #selector(undoClick), icon: "arrow.counterclockwise", quiet: true)
+        for button in [history, restoreButton, routeUndo] { recovery.addArrangedSubview(button) }
+        sidebar.addFullWidth(recovery)
+        return sidebar
+    }
+
+    private func makeNetworkForm() -> NSStackView {
+        let body = column(spacing: 13)
+        let heading = workbenchHeading(WorkbenchTab.network.title)
+        configure(refreshButton, "刷新", #selector(refreshClick), icon: "arrow.clockwise", quiet: true)
+        refreshButton.toolTip = "刷新接口与路由状态"
+        let sendTo = NSPopUpButton(frame: .zero, pullsDown: true)
+        sendTo.addItem(withTitle: "发送到…")
+        sendTo.controlSize = .small
+        sendTo.toolTip = "将目的地址、网关或下一跳送至诊断"
+        sendTo.setAccessibilityLabel("发送目标到诊断")
+        for tab in WorkbenchTab.diagnostics {
+            let item = NSMenuItem(title: tab.title, action: #selector(quickDiagClick(_:)), keyEquivalent: "")
+            item.tag = tab.rawValue
+            item.target = self
+            sendTo.menu?.addItem(item)
+        }
+        let tools = NSStackView(views: [heading, NSView(), refreshButton, sendTo])
+        tools.alignment = .centerY
+        body.addFullWidth(tools)
+        current.font = .systemFont(ofSize: 13)
+        current.textColor = WorkbenchPalette.secondary
+        current.isSelectable = true
+        body.setCustomSpacing(5, after: tools)
+        body.addFullWidth(current)
+
+        mode.target = self
+        mode.action = #selector(modeChanged)
+        mode.setAccessibilityLabel("IPv4 配置方式")
+        let modeRow = NSStackView(views: [sectionTitle("IPv4 配置"), NSView(), mode])
+        modeRow.alignment = .centerY
+        manualFields = column(spacing: 12)
+        manualFields.addFullWidth(fieldPair(
+            field("IP 地址", address, "IPv4"),
+            field("子网掩码", mask, "255.255.255.0")
+        ))
+        manualFields.addFullWidth(fieldPair(
+            field("网关（可选）", gateway, ""),
+            field("保存为预设（可选）", saveName, "预设名称", monospaced: false)
+        ))
+        let ipv4 = column(spacing: 12)
+        ipv4.addFullWidth(modeRow)
+        ipv4.addFullWidth(manualFields)
+
+        let route = column(spacing: 12)
+        let routeHeading = NSStackView(views: [sectionTitle("临时路由"), caption("可选")])
+        routeHeading.alignment = .firstBaseline
+        route.addArrangedSubview(routeHeading)
+        route.addFullWidth(fieldPair(
+            field("目的", destination, "IPv4 或 CIDR"),
+            field("下一跳", nextHop, "直连 IPv4 地址")
+        ))
+        editor = column(spacing: 12)
+        editor.addFullWidth(card(ipv4))
+        editor.addFullWidth(card(route))
+        body.addFullWidth(editor)
+
+        reviewHeading.font = .systemFont(ofSize: 14, weight: .semibold)
+        reviewHeading.textColor = WorkbenchPalette.text
+        reviewFields = column(spacing: 5)
+        reviewFields.addArrangedSubview(caption("目标配置"))
+        reviewFields.addFullWidth(targetText)
+        reviewFields.setCustomSpacing(12, after: targetText)
+        reviewFields.addArrangedSubview(caption("临时路由"))
+        reviewFields.addFullWidth(preview)
+        let proposal = column(spacing: 12)
+        proposal.addArrangedSubview(reviewHeading)
+        proposal.addFullWidth(reviewFields)
+        review = card(proposal)
+        body.addFullWidth(review)
+        review.isHidden = true
+
+        let result = column(spacing: 8)
+        result.addArrangedSubview(sectionTitle("操作时间线"))
+        result.addFullWidth(timeline)
+        timelineCard = card(result)
+        body.addFullWidth(timelineCard)
+        timelineCard.isHidden = true
+        for text in [targetText, preview, timeline, detailText] {
+            text.font = .systemFont(ofSize: 13)
+            text.textColor = WorkbenchPalette.text
+            text.isSelectable = true
+        }
+
+        details.target = self
+        details.action = #selector(toggleDetails)
+        details.controlSize = .small
+        body.addArrangedSubview(details)
+        advanced.orientation = .vertical
+        advanced.alignment = .leading
+        advanced.spacing = 8
+        configure(probeButton, "仅验证系统授权…", #selector(probeClick))
+        configure(copyButton, "复制诊断摘要", #selector(copyClick))
+        configure(deleteButton, "删除所选预设…", #selector(deleteClick))
+        advanced.addFullWidth(detailText)
+        advanced.addArrangedSubview(NSStackView(views: [probeButton, copyButton, deleteButton]))
+        body.addFullWidth(advanced)
+        advanced.isHidden = true
+        return body
+    }
+
+    private func makeFooter() -> NSStackView {
+        configure(primary, "预览方案", #selector(primaryClick))
+        primary.font = .systemFont(ofSize: 13, weight: .semibold)
+        primary.keyEquivalent = "\r"
+        configure(adjust, "调整方案", #selector(reviseClick), quiet: true)
+        configure(secondary, "取消方案", #selector(backClick), quiet: true)
+        let actions = NSStackView(views: [NSView(), adjust, secondary, primary])
+        actions.alignment = .centerY
+        actions.spacing = 12
+        let footer = column(spacing: 6)
+        note.font = .systemFont(ofSize: 12, weight: .medium)
+        note.textColor = WorkbenchPalette.secondary
+        note.maximumNumberOfLines = 3
+        footer.addFullWidth(note)
+        footer.addFullWidth(actions)
+        showNote("")
+        adjust.isHidden = true
+        secondary.isHidden = true
+        return footer
+    }
+
+    private func configure(_ button: NSButton, _ title: String, _ action: Selector, icon: String? = nil, quiet: Bool = false) {
+        button.title = title
+        button.target = self
+        button.action = action
+        button.bezelStyle = quiet ? .recessed : .rounded
+        if quiet { button.isBordered = false }
+        button.font = .systemFont(ofSize: 13, weight: .medium)
+        if let icon {
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+        }
+    }
+
+    private func sectionTitle(_ value: String) -> NSTextField {
+        let label = NSTextField(labelWithString: value)
+        label.font = .systemFont(ofSize: 14, weight: .semibold)
+        label.textColor = WorkbenchPalette.text
+        return label
+    }
+
+    private func caption(_ value: String) -> NSTextField {
+        let label = NSTextField(labelWithString: value)
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = WorkbenchPalette.secondary
+        return label
+    }
+
+    private func field(_ title: String, _ input: NSTextField, _ placeholder: String, monospaced: Bool = true) -> NSStackView {
+        input.bezelStyle = .roundedBezel
+        input.font = monospaced ? .monospacedSystemFont(ofSize: 13, weight: .regular) : .systemFont(ofSize: 13)
+        input.controlSize = .large
+        input.placeholderString = placeholder
+        input.setAccessibilityLabel(title)
+        let group = column(spacing: 4)
+        group.addArrangedSubview(caption(title))
+        group.addFullWidth(input)
+        return group
+    }
+
+    private func fieldPair(_ first: NSView, _ second: NSView) -> NSStackView {
+        let row = NSStackView(views: [first, second])
+        row.alignment = .top
+        row.distribution = .fillEqually
+        row.spacing = 14
+        return row
+    }
+
+    private func column(spacing: CGFloat) -> NSStackView {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = spacing
+        return stack
+    }
+
+    private func card(_ content: NSStackView) -> NSView {
+        let panel = WorkbenchSurface(fill: WorkbenchPalette.panel, stroke: WorkbenchPalette.border, radius: 10)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        panel.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: panel.topAnchor, constant: 13),
+            content.leadingAnchor.constraint(equalTo: panel.leadingAnchor, constant: 16),
+            content.trailingAnchor.constraint(equalTo: panel.trailingAnchor, constant: -16),
+            content.bottomAnchor.constraint(equalTo: panel.bottomAnchor, constant: -14)
+        ])
+        return panel
+    }
+
+    private func constrainColumn(_ column: NSView, in container: NSView, margin: CGFloat, limit: CGFloat?) {
+        let useAvailableWidth = column.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -2 * margin)
+        if let limit {
+            useAvailableWidth.priority = .dragThatCannotResizeWindow
+            column.widthAnchor.constraint(lessThanOrEqualToConstant: limit).isActive = true
+            column.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: margin).isActive = true
+        }
+        NSLayoutConstraint.activate([column.centerXAnchor.constraint(equalTo: container.centerXAnchor), useAvailableWidth])
+    }
+
+    private func scrollColumn(_ content: NSStackView, margin: CGFloat, limit: CGFloat? = nil) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        let document = FlippedView()
+        scroll.documentView = document
+        document.translatesAutoresizingMaskIntoConstraints = false
+        content.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(content)
+        constrainColumn(content, in: document, margin: margin, limit: limit)
+        NSLayoutConstraint.activate([
+            document.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 21),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -17)
+        ])
+        return scroll
     }
 
     private func makeHostingView<V: View>(_ rootView: V) -> NSHostingView<V> {
@@ -384,23 +503,25 @@ struct ReturnFocus {
         )
     }
 
-    private func makeMTRView() -> MTRView {
+    func makeMTRView() -> MTRView {
         MTRView(
             store: mtrStore,
             interfaceContext: interfaceContext,
-            onSendToPingTop: { [weak self] target in
+            onTransfer: { [weak self] tab, target, interface in
                 guard let self else { return }
-                self.sendToPingTop(target, interface: self.mtrStore.selectedInterface)
-            },
-            onSendToNmap: { [weak self] target in
-                guard let self else { return }
-                self.sendToNmap(target, interface: self.mtrStore.selectedInterface)
-            },
-            onSendToJoint: { [weak self] target in
-                guard let self else { return }
-                self.sendToJoint(target, interface: self.mtrStore.selectedInterface)
+                switch tab {
+                case .pingTop: self.sendToPingTop(target, interface: interface)
+                case .nmap: self.sendToNmap(target, interface: interface)
+                case .joint: self.sendToJoint(target, interface: interface)
+                case .network, .mtr: break
+                }
             }
         )
+    }
+
+    private var nmapTransferInterface: String? {
+        if nmapStore.result?.hosts.isEmpty == false { return nmapStore.resultInterface }
+        return nmapStore.selectedInterface
     }
 
     private func makeNmapView() -> NmapView {
@@ -409,34 +530,34 @@ struct ReturnFocus {
             interfaceContext: interfaceContext,
             onSendToPingTop: { [weak self] target in
                 guard let self else { return }
-                self.sendToPingTop(target, interface: self.nmapStore.selectedInterface)
+                self.sendToPingTop(target, interface: self.nmapTransferInterface)
             },
             onSendToMTR: { [weak self] target in
                 guard let self else { return }
-                self.sendToMTR(target, interface: self.nmapStore.selectedInterface)
+                self.sendToMTR(target, interface: self.nmapTransferInterface)
             },
             onSendToJoint: { [weak self] target in
                 guard let self else { return }
-                self.sendToJoint(target, interface: self.nmapStore.selectedInterface)
+                self.sendToJoint(target, interface: self.nmapTransferInterface)
             }
         )
     }
 
-    private func makeJointView() -> JointDiagnosisView {
+    func makeJointView() -> JointDiagnosisView {
         JointDiagnosisView(
             store: jointStore,
             interfaceContext: interfaceContext,
-            onSendToPingTop: { [weak self] target in
-                guard let self else { return }
-                self.sendToPingTop(target, interface: self.jointStore.selectedInterface)
+            onSendToPingTop: { [weak self] _ in
+                guard let self, let snapshot = self.jointStore.snapshot else { return }
+                self.sendToPingTop(snapshot.targetInput, interface: snapshot.interface)
             },
-            onSendToMTR: { [weak self] target in
-                guard let self else { return }
-                self.sendToMTR(target, interface: self.jointStore.selectedInterface)
+            onSendToMTR: { [weak self] _ in
+                guard let self, let snapshot = self.jointStore.snapshot else { return }
+                self.sendToMTR(snapshot.targetInput, interface: snapshot.interface)
             },
-            onSendToNmap: { [weak self] target in
-                guard let self else { return }
-                self.sendToNmap(target, interface: self.jointStore.selectedInterface)
+            onSendToNmap: { [weak self] _ in
+                guard let self, let snapshot = self.jointStore.snapshot else { return }
+                self.sendToNmap(snapshot.targetInput, interface: snapshot.interface)
             }
         )
     }
@@ -444,88 +565,211 @@ struct ReturnFocus {
     private func installKeyboardMonitor() {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let winNumber = event.windowNumber
-            let flagRaw = event.modifierFlags.intersection(.deviceIndependentFlagsMask).rawValue
-            let chars = event.charactersIgnoringModifiers
+            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting(.capsLock)
+            let key = event.charactersIgnoringModifiers?.lowercased()
+            let repeating = event.isARepeat
             let handled = MainActor.assumeIsolated { () -> Bool in
-                guard let self, self.window.windowNumber == winNumber else { return false }
-                guard NSEvent.ModifierFlags(rawValue: flagRaw) == .command, let chars else { return false }
-                switch chars {
-                case "1": self.selectTab(0); return true
-                case "2": self.selectTab(1); return true
-                case "3": self.selectTab(2); return true
-                case "4": self.selectTab(3); return true
-                case "5": self.selectTab(4); return true
-                default: return false
+                guard let self, self.acceptsInputShortcuts,
+                      winNumber == 0 || self.window.windowNumber == winNumber else { return false }
+                if key == "z", let manager = self.focusedTextEditor?.undoManager {
+                    if flags == .command { manager.undo(); return true }
+                    if flags == [.command, .shift] { manager.redo(); return true }
                 }
+                guard flags == .command, let key else { return false }
+                if key == "v" {
+                    if repeating && self.canPasteTargetsHere { return true }
+                    return self.pasteInWorkbench()
+                }
+                if let digit = Int(key), WorkbenchTab(rawValue: digit - 1) != nil {
+                    self.selectTab(digit - 1)
+                    return true
+                }
+                return false
             }
             return handled ? nil : event
         }
     }
 
+    private var acceptsInputShortcuts: Bool {
+        NSApp.keyWindow === window && window.attachedSheet == nil
+    }
+
+    var focusedTextEditor: NSTextView? {
+        guard acceptsInputShortcuts, let editor = window.firstResponder as? NSTextView,
+              editor.isEditable, !editor.isHiddenOrHasHiddenAncestor else { return nil }
+        return editor
+    }
+
+    var canPasteTargetsHere: Bool {
+        acceptsInputShortcuts && selectedTabIndex == WorkbenchTab.pingTop.rawValue &&
+            !(window.firstResponder is NSTextView)
+    }
+
+    @discardableResult
+    func pasteInWorkbench() -> Bool {
+        if let editor = focusedTextEditor {
+            editor.paste(nil)
+            return true
+        }
+        guard canPasteTargetsHere else { return false }
+        importPingTopClipboard()
+        return true
+    }
+
+    func importPingTopClipboard(_ board: NSPasteboard = .general) {
+        if selectedTabIndex != WorkbenchTab.pingTop.rawValue { selectTab(WorkbenchTab.pingTop.rawValue) }
+        _ = pingTopStore.importClipboard(board)
+    }
+
     func selectTab(_ index: Int) {
-        let clamped = max(0, min(tabViews.count - 1, index))
-        selectedTabIndex = clamped
-        for (i, button) in tabButtons.enumerated() {
-            button.state = i == clamped ? .on : .off
-        }
+        guard let tab = WorkbenchTab(rawValue: index) else { return }
+        if selectedTabIndex != index, !window.makeFirstResponder(nil) { return }
+        if tab != .network { focus.relinquish() }
+        selectedTabIndex = index
+        selection.index = index
         for (i, view) in tabViews.enumerated() {
-            view.isHidden = i != clamped
+            view.isHidden = i != index
         }
-        if clamped > 0 {
-            interfaceContext.refresh()
-        }
-        if clamped == 3 {
+        actionNotice = nil
+        if tab != .network { refreshDiagnosticInterfaces() }
+        if tab == .nmap && !nmapStore.isScanning {
             nmapStore.refreshBinaryAvailability()
         }
-        onTabChanged(clamped)
+        checkSelectedDiagnosticInterface()
+        onTabChanged(index)
+    }
+
+    func refreshDiagnosticInterfaces() {
+        guard !usesPreviewFixtures else { return }
+        interfaceContext.refresh()
+    }
+
+    private func observeDiagnosticInterfaces() {
+        interfaceChanges = interfaceContext.$interfaces.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
+            guard let self else { return }
+            self.hasDiagnosticSnapshot = true
+            self.checkSelectedDiagnosticInterface()
+        }
+        let selections = [
+            pingTopStore.$selectedInterface, mtrStore.$selectedInterface,
+            nmapStore.$selectedInterface, jointStore.$selectedInterface
+        ]
+        diagnosticSelectionChanges = Publishers.MergeMany(selections.map { $0.removeDuplicates().dropFirst() })
+            .receive(on: RunLoop.main).sink { [weak self] _ in self?.checkSelectedDiagnosticInterface() }
+    }
+
+    private func checkSelectedDiagnosticInterface() {
+        if hasDiagnosticSnapshot, let tab = WorkbenchTab(rawValue: selectedTabIndex),
+           let device = diagnosticInterface(for: tab),
+           !interfaceContext.interfaces.contains(where: { $0.device == device }) {
+            interfaceWarning = "指定的出接口 \(device) 已不可用，请重新选择出接口。"
+        } else {
+            interfaceWarning = nil
+        }
+        renderDiagnosticNotice()
+    }
+
+    private func showDiagnosticNotice(_ message: String?) {
+        actionNotice = message
+        renderDiagnosticNotice()
+    }
+
+    private func renderDiagnosticNotice() {
+        let message = actionNotice ?? interfaceWarning
+        guard diagnosticNotice.stringValue != (message ?? "") else { return }
+        diagnosticNotice.stringValue = message ?? ""
+        diagnosticNoticeRow.isHidden = message == nil
+        diagnosticNoticeHeight.constant = message == nil ? 0 : 38
+        if let message, window.isKeyWindow {
+            NSAccessibility.post(element: diagnosticNotice, notification: .announcementRequested,
+                                 userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        }
+    }
+
+    @objc private func dismissDiagnosticNotice() {
+        actionNotice = nil
+        interfaceWarning = nil
+        renderDiagnosticNotice()
+    }
+
+    private func prepareTransfer(to tab: WorkbenchTab, interface: String?) -> Bool {
+        selectTab(tab.rawValue)
+        guard selectedTabIndex == tab.rawValue else { return false }
+        let running = isRunning(tab)
+        if tab == .pingTop, running || !pingTopStore.items.isEmpty {
+            let currentInterface = pingTopStore.selectedInterface
+            if currentInterface == interface { return true }
+            let currentExit = currentInterface ?? "系统自动选路"
+            let sourceExit = interface ?? "系统自动选路"
+            showDiagnosticNotice("出接口冲突。\(tab.title) 使用 \(currentExit)，来源页使用 \(sourceExit)。请统一出接口后重试。")
+            return false
+        }
+        if running {
+            showDiagnosticNotice("\(tab.title)正在运行，请结束当前任务后重试。")
+            return false
+        }
+        setDiagnosticInterface(interface, for: tab)
+        checkSelectedDiagnosticInterface()
+        return true
+    }
+
+    private func isRunning(_ tab: WorkbenchTab) -> Bool {
+        switch tab {
+        case .network: false
+        case .pingTop: pingTopStore.isRunning || pingTopStore.isScanningCIDR
+        case .mtr: mtrStore.isRunning
+        case .nmap: nmapStore.isScanning
+        case .joint: jointStore.isRunning
+        }
+    }
+
+    private func diagnosticInterface(for tab: WorkbenchTab) -> String? {
+        switch tab {
+        case .network: nil
+        case .pingTop: pingTopStore.selectedInterface
+        case .mtr: mtrStore.selectedInterface
+        case .nmap: nmapStore.selectedInterface
+        case .joint: jointStore.selectedInterface
+        }
+    }
+
+    private func setDiagnosticInterface(_ interface: String?, for tab: WorkbenchTab) {
+        switch tab {
+        case .network: break
+        case .pingTop: pingTopStore.selectedInterface = interface
+        case .mtr: mtrStore.selectedInterface = interface
+        case .nmap: nmapStore.selectedInterface = interface
+        case .joint: jointStore.selectedInterface = interface
+        }
     }
 
     func sendToPingTop(_ targetsRaw: String, interface: String? = nil) {
         let trimmed = targetsRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            _ = pingTopStore.addTargetsFromText(trimmed)
-        }
-        if let interface, pingTopStore.selectedInterface == nil {
-            pingTopStore.selectedInterface = interface
-        }
-        selectTab(1)
+        guard !trimmed.isEmpty, prepareTransfer(to: .pingTop, interface: interface) else { return }
+        _ = pingTopStore.addTargetsFromText(trimmed)
     }
 
     func sendToMTR(_ target: String, interface: String? = nil) {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            mtrStore.targetInput = trimmed
-            mtrStore.errorMessage = nil
-        }
-        if let interface, mtrStore.selectedInterface == nil {
-            mtrStore.selectedInterface = interface
-        }
-        selectTab(2)
+        guard !trimmed.isEmpty, prepareTransfer(to: .mtr, interface: interface) else { return }
+        if mtrStore.targetInput != trimmed { mtrStore.resolvedIP = nil }
+        mtrStore.targetInput = trimmed
+        mtrStore.errorMessage = nil
     }
 
     func sendToNmap(_ target: String, interface: String? = nil) {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            nmapStore.targetInput = trimmed
-            nmapStore.pendingConfirmationWarning = nil
-            nmapStore.errorMessage = nil
-        }
-        if let interface, nmapStore.selectedInterface == nil {
-            nmapStore.selectedInterface = interface
-        }
-        selectTab(3)
+        guard !trimmed.isEmpty, prepareTransfer(to: .nmap, interface: interface) else { return }
+        nmapStore.targetInput = trimmed
+        nmapStore.cancelPendingConfirmation()
+        nmapStore.errorMessage = nil
     }
 
     func sendToJoint(_ target: String, interface: String? = nil) {
         let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty {
-            jointStore.targetInput = trimmed
-            jointStore.errorMessage = nil
-        }
-        if let interface, jointStore.selectedInterface == nil {
-            jointStore.selectedInterface = interface
-        }
-        selectTab(4)
+        guard !trimmed.isEmpty, prepareTransfer(to: .joint, interface: interface) else { return }
+        jointStore.targetInput = trimmed
+        jointStore.errorMessage = nil
     }
 
     func loadSampleFixturesForPreview() {
@@ -534,6 +778,9 @@ struct ReturnFocus {
         nmapStore = NmapStore.sampleFixture()
         jointStore = JointDiagnosisStore.sampleFixture()
         interfaceContext = DiagnosticInterfaceContext.sampleFixture()
+        usesPreviewFixtures = true
+        hasDiagnosticSnapshot = true
+        observeDiagnosticInterfaces()
 
         pingTopHost.rootView = makePingTopView()
         mtrHost.rootView = makeMTRView()
@@ -546,22 +793,37 @@ struct ReturnFocus {
 
     func setCatalog(_ list: [Service], selected: Service?, saved: [Preset]) {
         let keys = list.map(\.recoveryKey)
-        let names = list.map { "\($0.name) · \($0.device)" }
+        let names = list.map { "\($0.device) · \($0.name)" }
         if keys != serviceKeys || names != renderedDeviceNames {
-            serviceKeys = keys; renderedDeviceNames = names
-            devices.removeAllItems(); devices.addItems(withTitles: names)
+            serviceKeys = keys
+            renderedDeviceNames = names
+            devices.removeAllItems()
+            if names.isEmpty { devices.addItem(withTitle: "未连接") }
+            for name in names {
+                devices.menu?.addItem(NSMenuItem(title: name, action: nil, keyEquivalent: ""))
+            }
         }
-        if let selected, let index = serviceKeys.firstIndex(of: selected.recoveryKey) { devices.selectItem(at: index) }
+        if let selected, let index = serviceKeys.firstIndex(of: selected.recoveryKey) {
+            devices.selectItem(at: index)
+            devices.toolTip = selected.displayName
+        } else {
+            devices.toolTip = nil
+        }
         guard saved != renderedPresets else { return }
         renderedPresets = saved
         for v in presets.arrangedSubviews { v.removeFromSuperview() }
         presetIDs = saved.map(\.id)
+        presets.isHidden = saved.isEmpty
+        emptyPresets.isHidden = !saved.isEmpty
         for (i, preset) in saved.enumerated() {
-            let b = NSButton(title: preset.name, target: self, action: #selector(selectPreset(_:)))
-            b.tag = i; b.bezelStyle = .recessed; b.toolTip = "\(preset.address) · \(preset.mask)"
-            b.lineBreakMode = .byTruncatingTail
-            b.widthAnchor.constraint(lessThanOrEqualToConstant: 164).isActive = true
-            presets.addArrangedSubview(b)
+            let button = NSButton()
+            configure(button, preset.name, #selector(selectPreset(_:)), icon: "bookmark", quiet: true)
+            button.tag = i
+            button.alignment = .left
+            button.toolTip = "预览\(preset.name) · \(preset.address) · \(preset.mask)"
+            button.lineBreakMode = .byTruncatingTail
+            button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            presets.addFullWidth(button)
         }
     }
 
@@ -572,17 +834,29 @@ struct ReturnFocus {
         modeChanged()
     }
 
-    func state(editing: Bool, busy: Bool, primary title: String, back: Bool) {
+    func state(editing: Bool, busy: Bool, primary title: String, back: Bool,
+               review reviewTitle: String? = nil, showsTimeline: Bool = false) {
         editable = editing
         fields.forEach { $0.isEnabled = editing }
-        for row in editorRows { row.isHidden = !editing }
-        targetText.isHidden = editing
+        let phaseChanged = editor.isHidden != (reviewTitle != nil)
+        editor.isHidden = reviewTitle != nil
+        review.isHidden = reviewTitle == nil
+        reviewHeading.stringValue = reviewTitle ?? ""
+        reviewFields.isHidden = targetText.stringValue.isEmpty && preview.stringValue.isEmpty
+        timelineCard.isHidden = !showsTimeline
         modeChanged()
-        devices.isEnabled = !busy
+        devices.isEnabled = !busy && !serviceKeys.isEmpty
         for case let b as NSButton in presets.arrangedSubviews { b.isEnabled = !busy }
         [newButton, probeButton, deleteButton, history].forEach { $0.isEnabled = !busy }
         primary.title = title; primary.isEnabled = !busy
         secondary.isHidden = !back
+        if phaseChanged { current.enclosingScrollView?.documentView?.scroll(.zero) }
+    }
+
+    func showNote(_ text: String) {
+        note.stringValue = text
+        note.toolTip = text.isEmpty ? nil : text
+        note.isHidden = text.isEmpty
     }
 
     func show() { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
@@ -590,14 +864,22 @@ struct ReturnFocus {
     func windowDidMiniaturize(_ notification: Notification) { focus.relinquish() }
     func windowDidBecomeKey(_ notification: Notification) { onRead() }
 
-    @objc private func tabClicked(_ sender: NSButton) { selectTab(sender.tag) }
-    @objc private func quickDiagClick(_ sender: NSButton) { onQuickTransferToTab(sender.tag) }
+    @objc private func quickDiagClick(_ sender: NSMenuItem) {
+        if window.makeFirstResponder(nil) { onQuickTransferToTab(sender.tag) }
+    }
     @objc private func refreshClick() { refresh() }
-    @objc private func modeChanged() { for field in [address, mask, gateway, saveName] { field.isEnabled = editable && mode.selectedSegment == 0 } }
-    @objc private func selectPreset(_ sender: NSButton) { onPreset(presetIDs[sender.tag]) }
+    @objc private func modeChanged() {
+        manualFields.isHidden = mode.selectedSegment == 1
+        for field in [address, mask, gateway, saveName] { field.isEnabled = editable && !manualFields.isHidden }
+    }
+    @objc private func selectPreset(_ sender: NSButton) {
+        if presetIDs.indices.contains(sender.tag) { onPreset(presetIDs[sender.tag]) }
+    }
     @objc private func selectDevice() { if serviceKeys.indices.contains(devices.indexOfSelectedItem) { onDevice(serviceKeys[devices.indexOfSelectedItem]) } }
     @objc private func toggleDetails() { advanced.isHidden = details.state != .on }
-    @objc private func primaryClick() { action() }
+    @objc private func primaryClick() {
+        if window.makeFirstResponder(nil) { action() }
+    }
     @objc private func reviseClick() { revise() }
     @objc private func backClick() { back() }
     @objc private func restoreClick() { restore() }

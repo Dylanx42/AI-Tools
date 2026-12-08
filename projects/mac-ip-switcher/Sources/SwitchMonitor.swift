@@ -142,6 +142,11 @@ struct ChangeAccess {
         didUpdate()
         return true
     }
+    func invalidateDraft() {
+        guard report?.phase == .draft else { return }
+        report = nil
+        didUpdate()
+    }
     func cancelDraft() {
         guard report?.phase == .draft else { return }
         report?.phase = .cancelled

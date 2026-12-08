@@ -23,6 +23,7 @@ enum TracerouteParser {
             }
 
             let rest = Array(tokens.dropFirst())
+            guard !rest.isEmpty else { continue }
             if rest.allSatisfy({ $0 == "*" }) {
                 if hopsByNumber[hopNumber] == nil {
                     hopsByNumber[hopNumber] = TracerouteHop(hop: hopNumber, ip: nil, hostname: nil, rttMs: nil)
@@ -77,6 +78,26 @@ struct MTRHopItem: Identifiable, Equatable, Codable, Sendable {
     var isTarget: Bool
     var stats: RollingPingStats
 
+    struct ReportedRTT: Equatable, Codable, Sendable {
+        let last: Double?
+        let best: Double?
+        let average: Double?
+        let worst: Double?
+        let standardDeviation: Double?
+    }
+
+    var reportedRTT: ReportedRTT?
+    var lastMs: Double? { reportedRTT.map { $0.last } ?? stats.lastMs }
+    var minMs: Double? { reportedRTT.map { $0.best } ?? stats.minMs }
+    var avgMs: Double? { reportedRTT.map { $0.average } ?? stats.avgMs }
+    var maxMs: Double? { reportedRTT.map { $0.worst } ?? stats.maxMs }
+    var stdDevMs: Double? { reportedRTT.map { $0.standardDeviation } ?? stats.stdDevMs }
+
+    var sampledLossPercent: Double? {
+        guard ip != nil, stats.sent > 0 else { return nil }
+        return stats.lossPercent
+    }
+
     init(
         hop: Int,
         ip: String? = nil,
@@ -92,6 +113,67 @@ struct MTRHopItem: Identifiable, Equatable, Codable, Sendable {
     }
 }
 
+extension RollingPingStats {
+    mutating func recordICMPOutcome(_ outcome: ICMPProbeOutcome, seq: Int, timestamp: Date = Date()) {
+        switch outcome {
+        case .reply(let rttMs, _):
+            record(seq: seq, timestamp: timestamp, rttMs: rttMs)
+        case .timeout:
+            record(seq: seq, timestamp: timestamp, rttMs: nil)
+        case .unreachable:
+            break // ICMPProber uses this outcome when sendto fails locally.
+        }
+    }
+}
+
+enum MTRHopSampling {
+    static func discoveredHops(_ output: String, targetIP: String, capacity: Int) -> [MTRHopItem] {
+        TracerouteParser.parse(output).map { hop in
+            MTRHopItem(
+                hop: hop.hop,
+                ip: hop.ip,
+                hostname: hop.hostname,
+                isTarget: hop.ip == targetIP,
+                stats: RollingPingStats(bufferCapacity: capacity)
+            )
+        }
+    }
+
+    static func probeRound(
+        hops: [MTRHopItem],
+        session: ICMPProberSession,
+        round: Int,
+        tokenPrefix: UInt32,
+        timeout: TimeInterval
+    ) async -> [Int: ICMPProbeOutcome] {
+        await withTaskGroup(of: (Int, ICMPProbeOutcome?).self) { group in
+            for hop in hops {
+                guard let ip = hop.ip, validIP(ip) else { continue }
+                let hopNumber = hop.hop
+                let token = tokenPrefix | UInt32(hopNumber & 0xFFFF)
+                group.addTask {
+                    let outcome = try? await session.probe(toIPv4: ip, token: token, probeSeq: UInt32(round), timeout: timeout)
+                    return (hopNumber, outcome)
+                }
+            }
+
+            var outcomes: [Int: ICMPProbeOutcome] = [:]
+            for await (hopNumber, outcome) in group {
+                outcomes[hopNumber] = outcome
+            }
+            return outcomes
+        }
+    }
+
+    static func record(_ outcomes: [Int: ICMPProbeOutcome], round: Int, in hops: inout [MTRHopItem]) {
+        let timestamp = Date()
+        for index in hops.indices {
+            guard hops[index].ip != nil, let outcome = outcomes[hops[index].hop] else { continue }
+            hops[index].stats.recordICMPOutcome(outcome, seq: round, timestamp: timestamp)
+        }
+    }
+}
+
 struct MTRDiagnosis: Equatable, Codable, Sendable {
     enum Severity: String, Codable, Sendable {
         case healthy
@@ -102,11 +184,11 @@ struct MTRDiagnosis: Equatable, Codable, Sendable {
 
         var label: String {
             switch self {
-            case .healthy: return "全路径健康"
-            case .rateLimitedIntermediate: return "中间跳 ICMP 限速"
-            case .pathDegraded: return "端到端路径劣化"
-            case .targetUnreachable: return "终点不可达"
-            case .partialBlind: return "部分跳点无响应"
+            case .healthy: return "未见持续异常"
+            case .rateLimitedIntermediate: return "中间跳应答异常"
+            case .pathDegraded: return "应答质量异常"
+            case .targetUnreachable: return "目标 ICMP 无响应"
+            case .partialBlind: return "路径证据不足"
             }
         }
     }
@@ -122,175 +204,143 @@ enum MTRDiagnostics {
         guard !hops.isEmpty else {
             return MTRDiagnosis(
                 severity: .partialBlind,
-                title: "尚无有效路径跳点",
-                detail: "未能采集到任何跳点数据，请先执行路径追踪或核对出接口可达性。",
+                title: "未采集到路径跳点",
+                detail: "追踪未返回可用跳点。目标应答需单独核对。",
                 suspectHop: nil
             )
         }
 
-        let respondingHops = hops.filter { $0.ip != nil && $0.stats.sent > 0 }
-        guard !respondingHops.isEmpty else {
+        guard let target = hops.last(where: { $0.isTarget && $0.ip != nil }) else {
+            let known = hops.filter { $0.ip != nil }.count
+            let title = known == 0 ? "路径跳点均不可观测" : "追踪未识别到目标跳点"
             return MTRDiagnosis(
                 severity: .partialBlind,
-                title: "全路径跳点均未返回 ICMP 响应",
-                detail: "沿途节点及目标未响应 TTL 超时或 Echo 请求，可能存在策略阻断或出接口未连通。",
-                suspectHop: hops.first?.hop
+                title: title,
+                detail: "追踪记录 \(hops.count) 跳，识别到 \(known) 个跳点地址。星号表示该跳地址未知，无法据此判定目标连通性或故障位置。",
+                suspectHop: nil
             )
         }
 
-        let lastHop = hops.last!
-        let destinationUnreachable = lastHop.ip == nil || (lastHop.stats.sent > 0 && lastHop.stats.received == 0)
-        if destinationUnreachable {
-            let lastRespondingIndex = hops.lastIndex { $0.ip != nil && $0.stats.received > 0 }
-            let suspect = lastRespondingIndex.flatMap { idx in
-                hops.indices.contains(idx + 1) ? hops[idx + 1].hop : hops[idx].hop
-            } ?? lastHop.hop
+        guard let targetLoss = target.sampledLossPercent else {
+            return MTRDiagnosis(
+                severity: .partialBlind,
+                title: "目标跳点暂无 ICMP 样本",
+                detail: "追踪已识别目标为第 \(target.hop) 跳，尚无法评估目标的 ICMP 应答。",
+                suspectHop: nil
+            )
+        }
+
+        if target.stats.received == 0 {
             return MTRDiagnosis(
                 severity: .targetUnreachable,
-                title: "终点不可达（第 \(suspect) 跳起中断）",
-                detail: "最终目标未返回 ICMP Echo 应答，请核对目标主机存活状态、回程路由及沿途防火墙 ACL。",
-                suspectHop: suspect
+                title: "已采样目标未回复 ICMP",
+                detail: "对第 \(target.hop) 跳目标的 \(target.stats.sent) 次探测均未收到应答。可结合端口状态与回程路由核对。",
+                suspectHop: target.hop
             )
         }
 
-        let destLoss = lastHop.stats.lossPercent
-
-        // 1. Check end-to-end packet loss propagation.
-        if destLoss >= 5.0 {
-            if let culprit = firstPropagatingLossHop(in: hops, destLoss: destLoss) {
-                return MTRDiagnosis(
-                    severity: .pathDegraded,
-                    title: String(format: "端到端路径劣化（疑似第 %d 跳起丢包）", culprit.hop),
-                    detail: String(
-                        format: "自第 %d 跳（%@）起丢包率升至 %.1f%%，并持续传递至终点（终点丢包 %.1f%%），需排查该跳及下游链路拥塞或丢包。",
-                        culprit.hop,
-                        culprit.ip ?? "*",
-                        culprit.stats.lossPercent,
-                        destLoss
-                    ),
-                    suspectHop: culprit.hop
-                )
-            }
+        let path = hops.filter { $0.hop <= target.hop }.sorted { $0.hop < $1.hop }
+        let sampledHops = Set(path.filter { $0.sampledLossPercent != nil }.map(\.hop)).count
+        let targetSummary = String(format: "对目标的 ICMP 探测收到 %d/%d 次应答，丢包 %.1f%%", target.stats.received, target.stats.sent, targetLoss)
+        if sampledHops < target.hop {
             return MTRDiagnosis(
-                severity: .pathDegraded,
-                title: String(format: "终点存在丢包（%.1f%%）", destLoss),
-                detail: String(
-                    format: "中间可见跳未体现连续丢包，但最终目标（第 %d 跳 %@）丢包 %.1f%%，可能为终点负载、末端链路或回程路径丢包。",
-                    lastHop.hop,
-                    lastHop.ip ?? "*",
-                    destLoss
-                ),
-                suspectHop: lastHop.hop
+                severity: .partialBlind,
+                title: "目标有应答，逐跳证据不足",
+                detail: "\(targetSummary)。仅 \(sampledHops)/\(target.hop) 跳有可用样本，无法定位故障跳点。",
+                suspectHop: nil
             )
         }
 
-        // 2. Check sustained latency jump propagating to destination.
-        if let latencyCulprit = firstSustainedLatencyJumpHop(in: hops) {
+        if targetLoss >= 5.0 {
+            let minimumPropagatedLoss = max(3.0, targetLoss * 0.5)
+            let candidate = path.dropLast().indices.first { index in
+                path[index].stats.lossPercent >= 5.0 &&
+                    path[index...].allSatisfy { $0.stats.lossPercent >= minimumPropagatedLoss }
+            }.map { path[$0] }
             return MTRDiagnosis(
                 severity: .pathDegraded,
-                title: String(format: "端到端延迟劣化（自第 %d 跳起持续升高）", latencyCulprit.hop),
+                title: "目标 ICMP 应答有丢包",
+                detail: candidate.map {
+                    "\(targetSummary)。从第 \($0.hop) 跳起各跳均观察到应答丢包，具体原因仍需核对。"
+                } ?? "\(targetSummary)。现有逐跳样本无法定位原因。",
+                suspectHop: candidate?.hop
+            )
+        }
+
+        if let latencyCulprit = firstSustainedLatencyJumpHop(in: path),
+           let culpritAvg = latencyCulprit.avgMs, let targetAvg = target.avgMs {
+            return MTRDiagnosis(
+                severity: .pathDegraded,
+                title: "多跳 ICMP 应答延迟偏高",
                 detail: String(
-                    format: "第 %d 跳（%@）平均延迟跃升至 %.1f ms，且后续跳点及终点（%.1f ms）均保持高位，提示跨网段延迟或拥塞。",
-                    latencyCulprit.hop,
-                    latencyCulprit.ip ?? "*",
-                    latencyCulprit.stats.avgMs ?? 0,
-                    lastHop.stats.avgMs ?? 0
+                    format: "第 %d 跳平均应答 %.1f ms，后续样本保持高位，目标平均 %.1f ms。故障位置仍需结合链路证据确认。",
+                    latencyCulprit.hop, culpritAvg, targetAvg
                 ),
                 suspectHop: latencyCulprit.hop
             )
         }
 
-        // 3. Check intermediate control-plane ICMP rate limiting (loss or isolated RTT spike that recovers downstream).
-        let intermediateHops = hops.dropLast().filter { $0.ip != nil && $0.stats.sent > 0 }
-        if destLoss < 2.0 {
-            if let rateLimited = intermediateHops.first(where: { $0.stats.lossPercent >= 10.0 }) {
+        if targetLoss < 2.0 {
+            let lossyHops = path.dropLast().filter { $0.stats.lossPercent >= 2.0 }
+            if lossyHops.count == 1, let candidate = lossyHops.first, candidate.stats.lossPercent >= 10.0 {
                 return MTRDiagnosis(
                     severity: .rateLimitedIntermediate,
-                    title: String(format: "第 %d 跳疑似 ICMP 控制面限速（非路径故障）", rateLimited.hop),
+                    title: "第 \(candidate.hop) 跳 ICMP 应答较少",
                     detail: String(
-                        format: "第 %d 跳（%@）丢包 %.1f%%，但后续跳及终点丢包仅 %.1f%%，属典型路由器控制面 ICMP 限速，不影响实际数据转发。",
-                        rateLimited.hop,
-                        rateLimited.ip ?? "*",
-                        rateLimited.stats.lossPercent,
-                        destLoss
+                        format: "该跳丢包 %.1f%%，后续跳与目标均低于 2%%。可能与该跳针对 ICMP 的限速或策略有关。",
+                        candidate.stats.lossPercent
                     ),
-                    suspectHop: rateLimited.hop
+                    suspectHop: candidate.hop
                 )
             }
 
-            if let spikeHop = isolatedIntermediateLatencySpike(in: hops) {
+            if lossyHops.contains(where: { $0.stats.lossPercent >= 10.0 }) {
+                let observations = lossyHops.map { hop in
+                    String(
+                        format: "第 %d 跳收到 %d/%d 次应答，丢包 %.1f%%",
+                        hop.hop, hop.stats.received, hop.stats.sent, hop.stats.lossPercent
+                    )
+                }
                 return MTRDiagnosis(
                     severity: .rateLimitedIntermediate,
-                    title: String(format: "第 %d 跳存在单跳 ICMP 响应延迟抖动", spikeHop.hop),
+                    title: "中间跳 ICMP 应答异常",
+                    detail: (observations + [targetSummary, "现有样本无法确定原因或定位转发故障。"]).joined(separator: "。"),
+                    suspectHop: nil
+                )
+            }
+
+            if let spikeHop = isolatedIntermediateLatencySpike(in: path),
+               let spikeAvg = spikeHop.avgMs, let targetAvg = target.avgMs {
+                return MTRDiagnosis(
+                    severity: .rateLimitedIntermediate,
+                    title: "第 \(spikeHop.hop) 跳 ICMP 应答较慢",
                     detail: String(
-                        format: "第 %d 跳（%@）平均响应 %.1f ms 明显高于前后跳，但终点平均延迟仅 %.1f ms 且无丢包，属中间节点控制面慢速回应。",
-                        spikeHop.hop,
-                        spikeHop.ip ?? "*",
-                        spikeHop.stats.avgMs ?? 0,
-                        lastHop.stats.avgMs ?? 0
+                        format: "该跳平均应答 %.1f ms，目标平均 %.1f ms。后续样本未见同等延迟。",
+                        spikeAvg, targetAvg
                     ),
                     suspectHop: spikeHop.hop
                 )
             }
         }
 
-        // 4. Check significant intermediate blind hops (*).
-        let blindIntermediateCount = hops.dropLast().filter { $0.ip == nil }.count
-        if blindIntermediateCount > 0 && blindIntermediateCount >= max(2, hops.count / 2) {
-            return MTRDiagnosis(
-                severity: .partialBlind,
-                title: "终点可达，但多数中间跳点未回应（*）",
-                detail: String(
-                    format: "共 %d 个中间跳点未返回 ICMP 超时，终点（%@）丢包率 %.1f%%、平均延迟 %.1f ms。",
-                    blindIntermediateCount,
-                    lastHop.ip ?? "*",
-                    destLoss,
-                    lastHop.stats.avgMs ?? 0
-                ),
-                suspectHop: nil
-            )
-        }
-
         return MTRDiagnosis(
             severity: .healthy,
-            title: "全路径健康",
-            detail: String(
-                format: "共 %d 跳，终点（%@）丢包 %.1f%%，平均延迟 %.1f ms。",
-                hops.count,
-                lastHop.ip ?? "*",
-                destLoss,
-                lastHop.stats.avgMs ?? 0
-            ),
+            title: "样本未见持续性应答异常",
+            detail: "\(targetSummary)。结论限于本次 ICMP 应答样本。",
             suspectHop: nil
         )
     }
 
-    private static func firstPropagatingLossHop(in hops: [MTRHopItem], destLoss: Double) -> MTRHopItem? {
-        for index in hops.indices {
-            let candidate = hops[index]
-            guard candidate.ip != nil, candidate.stats.sent > 0, candidate.stats.lossPercent >= 5.0 else {
-                continue
-            }
-            let tailResponding = hops[index...].filter { $0.ip != nil && $0.stats.sent > 0 }
-            guard !tailResponding.isEmpty else { continue }
-            let minimumPropagatedLoss = max(3.0, destLoss * 0.5)
-            if tailResponding.allSatisfy({ $0.stats.lossPercent >= minimumPropagatedLoss }) {
-                return candidate
-            }
-        }
-        return nil
-    }
-
     private static func firstSustainedLatencyJumpHop(in hops: [MTRHopItem]) -> MTRHopItem? {
-        let responding = hops.filter { $0.ip != nil && $0.stats.avgMs != nil }
-        guard responding.count >= 2 else { return nil }
-        for index in 1..<responding.count {
-            let prevAvg = responding[index - 1].stats.avgMs!
-            let currAvg = responding[index].stats.avgMs!
+        let responding = hops.filter { $0.ip != nil && $0.avgMs != nil }
+        guard responding.count >= 3 else { return nil }
+        for index in 1..<(responding.count - 1) {
+            let prevAvg = responding[index - 1].avgMs!
+            let currAvg = responding[index].avgMs!
             let jump = currAvg - prevAvg
             guard jump >= 25.0, currAvg >= max(30.0, prevAvg * 2.0) else { continue }
             let remaining = responding[index...]
-            if remaining.allSatisfy({ ($0.stats.avgMs ?? 0) >= currAvg * 0.75 }) {
+            if remaining.allSatisfy({ ($0.avgMs ?? 0) >= currAvg * 0.75 }) {
                 return responding[index]
             }
         }
@@ -298,13 +348,13 @@ enum MTRDiagnostics {
     }
 
     private static func isolatedIntermediateLatencySpike(in hops: [MTRHopItem]) -> MTRHopItem? {
-        let responding = hops.filter { $0.ip != nil && $0.stats.avgMs != nil }
+        let responding = hops.filter { $0.ip != nil && $0.avgMs != nil }
         guard responding.count >= 3 else { return nil }
-        let destAvg = responding.last!.stats.avgMs!
+        let destAvg = responding.last!.avgMs!
         for index in 1..<(responding.count - 1) {
-            let prevAvg = responding[index - 1].stats.avgMs!
-            let currAvg = responding[index].stats.avgMs!
-            let nextAvg = responding[index + 1].stats.avgMs!
+            let prevAvg = responding[index - 1].avgMs!
+            let currAvg = responding[index].avgMs!
+            let nextAvg = responding[index + 1].avgMs!
             if currAvg - prevAvg >= 25.0,
                currAvg >= max(30.0, prevAvg * 2.0),
                nextAvg <= currAvg * 0.65,
@@ -355,28 +405,40 @@ enum MTRJSONParser {
     }
 
     static func parse(_ data: Data) throws -> [MTRHopItem] {
+        try parse(data, targetIP: nil)
+    }
+
+    static func parse(_ data: Data, targetIP: String?) throws -> [MTRHopItem] {
         let decoded = try JSONDecoder().decode(Root.self, from: data)
-        return decoded.report.hubs.enumerated().map { idx, hub in
-            let hopNumber = hub.count ?? (idx + 1)
-            let ip = hub.host == "???" ? nil : (validIP(hub.host) ? hub.host : nil)
-            let hostname = (ip == nil && hub.host != "???") ? hub.host : nil
-            let sent = max(0, hub.sent ?? 0)
-            let lossPct = min(100.0, max(0.0, hub.lossPercent ?? 0.0))
-            let received = Int(round(Double(sent) * (1.0 - lossPct / 100.0)))
-            var stats = RollingPingStats(bufferCapacity: max(1, sent))
-            for i in 0..<sent {
-                let sampleRTT: Double? = i < received ? (hub.avg ?? hub.last ?? hub.best ?? 0.0) : nil
-                stats.record(seq: i + 1, rttMs: sampleRTT)
+        return decoded.report.hubs.enumerated().map { index, hub in
+            let ip = validIP(hub.host) && hub.host != "0.0.0.0" ? hub.host : nil
+            let hostname = ip == nil && hub.host != "???" && hub.host != "*" ? hub.host : nil
+            let isTarget = ip.map { address in
+                // Keep the original parser's terminal marker for callers without a target.
+                targetIP.map { $0 == address } ?? (index == decoded.report.hubs.count - 1)
+            } ?? false
+            var hop = MTRHopItem(hop: hub.count ?? (index + 1), ip: ip, hostname: hostname, isTarget: isTarget)
+
+            // Snt on an anonymous TTL is a tool counter with no attributable hop address.
+            guard ip != nil, let sent = hub.sent, sent > 0, let loss = hub.lossPercent, (0...100).contains(loss) else {
+                return hop
             }
-            return MTRHopItem(
-                hop: hopNumber,
-                ip: ip,
-                hostname: hostname,
-                isTarget: idx == decoded.report.hubs.count - 1,
-                stats: stats
-            )
+            let received = sent - Int((Double(sent) * loss / 100.0).rounded())
+            if received > 0 {
+                hop.reportedRTT = MTRHopItem.ReportedRTT(
+                    last: hub.last, best: hub.best, average: hub.avg, worst: hub.worst, standardDeviation: hub.stdDev
+                )
+            }
+            // Preserve RollingPingStats counts for existing callers. The original RTT
+            // aggregates above are used in diagnosis and export.
+            let representativeRTT = hub.avg ?? hub.last ?? hub.best ?? hub.worst ?? 0
+            for index in 0..<sent {
+                hop.stats.record(seq: index + 1, rttMs: index < received ? representativeRTT : nil)
+            }
+            return hop
         }
     }
+
 }
 
 @MainActor
@@ -401,6 +463,11 @@ final class MTRStore: ObservableObject {
     @Published private(set) var mtrCapable: Bool = false
     @Published private(set) var currentRound: Int = 0
     @Published var errorMessage: String?
+
+    private(set) var samplingInterface: String?
+    private(set) var samplingCommand: String?
+    private(set) var samplingEngineMode: MTREngineMode?
+    private(set) var samplingContext: LocalNetworkContext?
 
     private var activeRunID: UUID?
     private var runTask: Task<Void, Never>?
@@ -466,6 +533,10 @@ final class MTRStore: ObservableObject {
         diagnosis = nil
         currentRound = 0
         resolvedIP = nil
+        samplingInterface = nil
+        samplingCommand = nil
+        samplingEngineMode = nil
+        samplingContext = nil
         errorMessage = nil
         phaseDescription = "待命"
     }
@@ -490,6 +561,11 @@ final class MTRStore: ObservableObject {
         hops = []
         diagnosis = nil
         currentRound = 0
+        resolvedIP = nil
+        samplingInterface = nil
+        samplingCommand = nil
+        samplingEngineMode = nil
+        samplingContext = nil
 
         let rawTarget = targetInput
         let rawInterface = selectedInterface
@@ -528,7 +604,9 @@ final class MTRStore: ObservableObject {
                 try TargetValidator.resolveIPv4(validatedHost)
             }.value
             guard activeRunID == runID, !Task.isCancelled else { return }
+            samplingContext = .capture()
             resolvedIP = targetIP
+            samplingInterface = validInterface
 
             if activeEngineMode == .mtrJSON, mtrCapable, let mtrURL = ToolLocator.find("mtr") {
                 try await runMtrJSON(runID: runID, mtrURL: mtrURL, targetIP: targetIP, interface: validInterface)
@@ -557,6 +635,8 @@ final class MTRStore: ObservableObject {
             args.append(contentsOf: ["-I", interface])
         }
         args.append(contentsOf: ["--", targetIP])
+        samplingEngineMode = .mtrJSON
+        samplingCommand = (["mtr"] + args).joined(separator: " ")
 
         let localHandle = ProcessHandle()
         processHandle = localHandle
@@ -577,9 +657,9 @@ final class MTRStore: ObservableObject {
             let msg = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
             throw FieldError(msg.isEmpty ? "mtr 执行失败（退出码 \(result.exitCode)）。" : msg)
         }
-        hops = try MTRJSONParser.parse(result.stdout)
+        hops = try MTRJSONParser.parse(result.stdout, targetIP: targetIP)
         diagnosis = MTRDiagnostics.analyze(hops: hops)
-        currentRound = hops.last?.stats.sent ?? 0
+        currentRound = hops.map(\.stats.sent).max() ?? 0
         phaseDescription = "mtr --json 采样完成"
         if resolvePTR { kickoffPTRLookups() }
     }
@@ -596,6 +676,8 @@ final class MTRStore: ObservableObject {
             args.append(contentsOf: ["-i", interface])
         }
         args.append(contentsOf: ["--", targetIP])
+        samplingEngineMode = .nativeTwoPhase
+        samplingCommand = (["/usr/sbin/traceroute"] + args).joined(separator: " ")
 
         let localHandle = ProcessHandle()
         processHandle = localHandle
@@ -623,41 +705,17 @@ final class MTRStore: ObservableObject {
         }
 
         guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
-        var discovered = TracerouteParser.parse(traceOutput)
-        if discovered.isEmpty {
-            discovered = [TracerouteHop(hop: 1, ip: targetIP, hostname: nil, rttMs: nil)]
-        }
-
         let capacity = max(120, roundLimit ?? 300)
-        var initialHops = discovered.map { hop in
-            MTRHopItem(
-                hop: hop.hop,
-                ip: hop.ip,
-                hostname: hop.hostname ?? hop.ip.flatMap { ptrCache[$0] },
-                isTarget: hop.ip == targetIP,
-                stats: RollingPingStats(bufferCapacity: capacity)
-            )
+        hops = MTRHopSampling.discoveredHops(traceOutput, targetIP: targetIP, capacity: capacity)
+        for index in hops.indices where hops[index].hostname == nil {
+            hops[index].hostname = hops[index].ip.flatMap { ptrCache[$0] }
         }
-        if let last = initialHops.last, !last.isTarget, last.ip != targetIP {
-            // If traceroute stopped before reaching targetIP, preserve explicit target evaluation if no tail blind hop exists.
-            if last.ip != nil {
-                initialHops.append(
-                    MTRHopItem(
-                        hop: last.hop + 1,
-                        ip: targetIP,
-                        hostname: ptrCache[targetIP],
-                        isTarget: true,
-                        stats: RollingPingStats(bufferCapacity: capacity)
-                    )
-                )
-            } else {
-                initialHops[initialHops.count - 1].isTarget = true
-            }
-        }
-
-        guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
-        hops = initialHops
+        diagnosis = MTRDiagnostics.analyze(hops: hops)
         if resolvePTR { kickoffPTRLookups() }
+        guard hops.contains(where: { $0.ip != nil }) else {
+            phaseDescription = "路径追踪结束，暂无可采样的跳点地址"
+            return
+        }
 
         let localSession = try ICMPProberSession(interface: interface, maxPacketsPerSecond: 100)
         defer {
@@ -674,46 +732,15 @@ final class MTRStore: ObservableObject {
         var round = 0
         while !Task.isCancelled && activeRunID == runID && round < maxRounds {
             round += 1
-            currentRound = round
             let tickStart = DispatchTime.now().uptimeNanoseconds
-
-            let snapshot = hops
             let probeTimeout = max(0.35, min(intervalSeconds * 0.9, 1.5))
-
-            let results = await withTaskGroup(of: (Int, Double?).self) { group in
-                for hopItem in snapshot {
-                    guard let hopIP = hopItem.ip, validIP(hopIP) else { continue }
-                    let hopNumber = hopItem.hop
-                    let token = UInt32(0x4D540000 | UInt32(hopNumber & 0xFFFF))
-                    let seq = UInt32(round)
-                    group.addTask {
-                        let rtt = try? await localSession.probeRTT(
-                            toIPv4: hopIP,
-                            token: token,
-                            probeSeq: seq,
-                            timeout: probeTimeout
-                        )
-                        return (hopNumber, rtt)
-                    }
-                }
-                var collected: [(Int, Double?)] = []
-                for await pair in group {
-                    collected.append(pair)
-                }
-                return collected
-            }
+            let outcomes = await MTRHopSampling.probeRound(
+                hops: hops, session: localSession, round: round, tokenPrefix: 0x4D540000, timeout: probeTimeout
+            )
 
             guard !Task.isCancelled, activeRunID == runID else { break }
-            let now = Date()
-            let rttMap = Dictionary(uniqueKeysWithValues: results)
-            for idx in hops.indices {
-                let hopNum = hops[idx].hop
-                if hops[idx].ip != nil {
-                    hops[idx].stats.record(seq: round, timestamp: now, rttMs: rttMap[hopNum] ?? nil)
-                } else {
-                    hops[idx].stats.record(seq: round, timestamp: now, rttMs: nil)
-                }
-            }
+            MTRHopSampling.record(outcomes, round: round, in: &hops)
+            currentRound = round
             diagnosis = MTRDiagnostics.analyze(hops: hops)
 
             if round >= maxRounds { break }
@@ -777,11 +804,15 @@ final class MTRStore: ObservableObject {
 
     // MARK: - Preview Fixture
 
-    static func sampleFixture() -> MTRStore {
+    static func sampleFixture(samplingContext: LocalNetworkContext? = nil) -> MTRStore {
         let store = MTRStore()
         store.targetInput = "10.20.88.10"
         store.resolvedIP = "10.20.88.10"
         store.selectedInterface = "en8"
+        store.samplingInterface = store.selectedInterface
+        store.samplingEngineMode = .nativeTwoPhase
+        store.samplingCommand = store.equivalentCommandPreview
+        store.samplingContext = samplingContext
         store.currentRound = 20
         store.phaseDescription = "已完成 20 轮路径采样（原生免密双阶段引擎）"
 
