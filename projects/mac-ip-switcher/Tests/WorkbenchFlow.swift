@@ -26,6 +26,15 @@ import Security
     try png.write(to: url)
 }
 
+@MainActor private func settleAndCapture(_ window: NSWindow, at url: URL) async throws {
+    for _ in 0..<3 {
+        window.contentView?.layoutSubtreeIfNeeded()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+    }
+    window.contentView?.layoutSubtreeIfNeeded()
+    try capture(window.contentView!, at: url)
+}
+
 @MainActor func workbenchFlow() async throws {
     let args = CommandLine.arguments
     let native = args.contains("--native")
@@ -191,6 +200,37 @@ import Security
     precondition(!focus.consume(operation, visible: true, foregroundAllowed: true))
     focus.arm(operation, key: true)
     precondition(!focus.consume(operation, visible: true, foregroundAllowed: false))
+    if let output {
+        quick.view.appearance = NSAppearance(named: .aqua)
+        quick.view.setFrameSize(quick.preferredContentSize)
+        quick.view.layoutSubtreeIfNeeded()
+        try? await Task.sleep(nanoseconds: 60_000_000)
+        quick.view.layoutSubtreeIfNeeded()
+        try capture(quick.view, at: output.appendingPathComponent("快速入口-2.0.png"))
+
+        window.appearance = NSAppearance(named: .aqua)
+        window.setContentSize(NSSize(width: 1080, height: 720))
+        app.edit()
+        bench.address.stringValue = "192.0.2.42"
+        bench.mask.stringValue = "255.255.255.0"
+        bench.saveName.stringValue = "交换机维护"
+        bench.destination.stringValue = "198.51.100.0/24"
+        bench.nextHop.stringValue = "192.0.2.1"
+        bench.loadSampleFixturesForPreview()
+        if native { bench.show() }
+
+        let tabPreviews: [(Int, String)] = [
+            (0, "工作台-Tab1-网卡与路由.png"),
+            (1, "工作台-Tab2-PingTop监控.png"),
+            (2, "工作台-Tab3-MTR路径.png"),
+            (3, "工作台-Tab4-Nmap端口.png"),
+            (4, "工作台-Tab5-联合取证.png")
+        ]
+        for (tabIndex, filename) in tabPreviews {
+            bench.selectTab(tabIndex)
+            try await settleAndCapture(window, at: output.appendingPathComponent(filename))
+        }
+    }
     if native {
         NSStatusBar.system.removeStatusItem(app.status)
         window.close()

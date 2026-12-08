@@ -138,7 +138,9 @@ extension SwitchMonitor {
                 try routeScenarios()
                 try await workbenchFlow()
                 await polling()
+                try await v2ToolchainTests()
                 print("PASS all 1.3 candidate regressions")
+                print("PASS all 2.0.0 workbench regressions")
                 exit(0)
             } catch { print(error); exit(1) }
         }
