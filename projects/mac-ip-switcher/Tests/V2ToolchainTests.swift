@@ -730,6 +730,20 @@ private func testSafeProcessRunnerReaping() async throws {
     let shURL = URL(fileURLWithPath: "/bin/sh")
     let sleepURL = URL(fileURLWithPath: "/bin/sleep")
 
+    let completeLine = CapturedPIDBox()
+    let framed = try await SafeProcessRunner.run(
+        executableURL: shURL, arguments: ["-c", "printf 12; /bin/sleep 0.05; printf '34\\n'"],
+        emitUnterminatedStdoutLine: false, onStdoutLine: { completeLine.captureFirstLine($0) }
+    )
+    checkV2(completeLine.value() == 1234 && framed.stdoutString == "1234\n", "stdout line spanning writes")
+    let partialLine = CapturedPIDBox()
+    let unterminated = try await SafeProcessRunner.run(
+        executableURL: shURL, arguments: ["-c", "printf 1234"],
+        emitUnterminatedStdoutLine: false, onStdoutLine: { partialLine.captureFirstLine($0) }
+    )
+    checkV2(partialLine.value() == nil && unterminated.stdoutString == "1234",
+            "complete-line callbacks suppress the unterminated tail, with raw stdout preserved")
+
     // A. Cancellation after ~150ms: /bin/sh prints PID then execs /bin/sleep 30 (same PID)
     let cancelPidBox = CapturedPIDBox()
     let cancelTask = Task {

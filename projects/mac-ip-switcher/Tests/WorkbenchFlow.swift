@@ -89,9 +89,57 @@ import Security
     }
 }
 
+@MainActor private func testMTRRoundInput() {
+    let store = MTRStore()
+    let ui = MTRPageState()
+    // A rejected host keeps this test offline even if a start guard regresses.
+    store.targetInput = "bad@host"
+    let preview = ui.equivalentCommand(for: store)
+    precondition(store.roundLimit == 100 && ui.roundMode(for: store.roundLimit) == .hundred)
+    precondition(preview.hasPrefix("/usr/sbin/traceroute "))
+
+    ui.setRoundMode(.continuous, store: store)
+    precondition(store.roundLimit == nil && ui.roundMode(for: store.roundLimit) == .continuous)
+    ui.setRoundMode(.custom, store: store)
+    precondition(ui.roundText(for: store.roundLimit) == "100" && ui.roundMode(for: store.roundLimit) == .custom)
+
+    for (text, count) in [("1", 1), ("100", 100), (" 1000 ", 1000)] {
+        ui.setRoundText(text, store: store)
+        precondition(store.roundLimit == count && ui.roundMode(for: store.roundLimit) == .custom)
+        precondition(ui.roundText(for: store.roundLimit) == text && !ui.hasInvalidRounds(for: store.roundLimit))
+        precondition(ui.equivalentCommand(for: store) == preview, "原生发现命令不受采样轮数影响")
+    }
+    for text in ["", "0", "1001", "2.5", "-1", "1x", "999999999999999999999"] {
+        ui.setRoundText(text, store: store)
+        ui.startTracing(store)
+        precondition(ui.roundText(for: store.roundLimit) == text && ui.hasInvalidRounds(for: store.roundLimit))
+        precondition(store.roundLimit == 1000 && !store.isRunning && ui.equivalentCommand(for: store).isEmpty)
+    }
+
+    ui.setRoundText("37", store: store)
+    ui.startTracing(store)
+    precondition(store.isRunning && store.roundLimit == 37)
+    ui.setRoundMode(.continuous, store: store)
+    ui.setRoundText("1", store: store)
+    precondition(store.roundLimit == 37 && ui.roundText(for: store.roundLimit) == "37", "运行期间轮数应锁定")
+    store.stop()
+    ui.setRoundMode(.hundred, store: store)
+    precondition(store.roundLimit == 100 && ui.roundMode(for: store.roundLimit) == .hundred)
+
+    let completed = MTRStore.sampleFixture()
+    let completedUI = MTRPageState()
+    completedUI.setRoundMode(.custom, store: completed)
+    completedUI.setRoundText("", store: completed)
+    precondition(!completedUI.equivalentCommand(for: completed).isEmpty
+                 && completedUI.equivalentCommand(for: completed) == completed.samplingCommand,
+                 "已采样命令应继续可复核")
+    print("PASS 路径追踪默认和持续模式、自定义轮数校验、运行锁定及命令预览")
+}
+
 @MainActor func workbenchFlow() async throws {
     let args = CommandLine.arguments
     let native = args.contains("--native")
+    testMTRRoundInput()
     testPingTopClipboardImport()
     runWorkbenchShellTests()
     var output: URL?
@@ -301,6 +349,10 @@ import Security
             bench.selectTab(tabIndex)
             try await settleAndCapture(window, at: output.appendingPathComponent(filename))
         }
+        bench.selectTab(2)
+        bench.mtrStore.roundLimit = 1000
+        window.setContentSize(window.contentMinSize)
+        try await settleAndCapture(window, at: output.appendingPathComponent("工作台-Tab3-MTR最小宽度.png"))
         try await capturePingTopSpreadsheetPreviews(bench, in: output)
     }
     if native {

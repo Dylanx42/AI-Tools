@@ -227,10 +227,69 @@ struct DiagnosisPlaceholder: View {
 // MARK: - Path tracing
 
 @MainActor
-private final class MTRPageState: ObservableObject {
+final class MTRPageState: ObservableObject {
+    enum RoundMode: Hashable { case hundred, continuous, custom }
+
     @Published var exportError: String?
+    @Published var checkingDomain: String?
+    @Published var clashResult: String?
     @Published var checkingEngine = false
     @Published var engineCheckFailed = false
+    @Published private var customRoundText: String?
+
+    func roundMode(for limit: Int?) -> RoundMode {
+        guard let limit else { return .continuous }
+        return limit == 100 && customRoundText == nil ? .hundred : .custom
+    }
+
+    func roundText(for limit: Int?) -> String {
+        customRoundText ?? String(limit ?? 100)
+    }
+
+    func setRoundMode(_ mode: RoundMode, store: MTRStore) {
+        guard !store.isRunning, mode != roundMode(for: store.roundLimit) else { return }
+        switch mode {
+        case .hundred:
+            customRoundText = nil
+            store.roundLimit = 100
+        case .continuous:
+            customRoundText = nil
+            store.roundLimit = nil
+        case .custom:
+            let limit = store.roundLimit ?? 100
+            customRoundText = String(limit)
+            store.roundLimit = limit
+        }
+    }
+
+    func setRoundText(_ text: String, store: MTRStore) {
+        guard !store.isRunning, roundMode(for: store.roundLimit) == .custom else { return }
+        customRoundText = text
+        if let limit = roundLimit(from: text), store.roundLimit != limit {
+            store.roundLimit = limit
+        }
+    }
+
+    func hasInvalidRounds(for limit: Int?) -> Bool {
+        roundMode(for: limit) == .custom && roundLimit(from: roundText(for: limit)) == nil
+    }
+
+    func startTracing(_ store: MTRStore) {
+        guard !store.isRunning, !checkingEngine, !hasInvalidRounds(for: store.roundLimit),
+              !store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        store.start()
+    }
+
+    func equivalentCommand(for store: MTRStore) -> String {
+        store.samplingCommand ?? (hasInvalidRounds(for: store.roundLimit) ? "" : store.equivalentCommandPreview)
+    }
+
+    private func roundLimit(from text: String) -> Int? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.utf8.allSatisfy({ (48...57).contains($0) }),
+              let limit = Int(trimmed), (1...1000).contains(limit) else { return nil }
+        return limit
+    }
 }
 
 struct MTRView: View {
@@ -239,6 +298,7 @@ struct MTRView: View {
     var onTransfer: (WorkbenchTab, String, String?) -> Void = { _, _, _ in }
 
     @StateObject private var ui = MTRPageState()
+    @FocusState private var roundsFocused: Bool
 
     private enum Column {
         static let hop: CGFloat = 38
@@ -254,6 +314,14 @@ struct MTRView: View {
             HStack(spacing: 12) {
                 DiagnosticPageTitle(tab: .mtr)
                 Spacer(minLength: 4)
+                if let domain = activeTargetForTransfer, !validIP(domain) {
+                    Button(ui.checkingDomain == nil ? "核对 Clash 分流" : "取消核对") {
+                        ui.clashResult = nil
+                        ui.checkingDomain = ui.checkingDomain == nil ? domain : nil
+                    }
+                    .buttonStyle(.borderless)
+                    .help("按系统路由对原域名进行 TLS 握手，读取本机 Clash Verge 中该连接的策略和节点。")
+                }
                 settings
                 Menu("发送到") {
                     if activeTargetForTransfer != nil {
@@ -266,35 +334,64 @@ struct MTRView: View {
                 .fixedSize()
                 .disabled(activeTargetForTransfer == nil)
                 DiagnosisReportTools(filename: "mtr-report", payload: { ReportExporter.payload(from: store) },
-                                     command: { fullEquivalentCLI }, error: $ui.exportError)
+                                     command: { ui.equivalentCommand(for: store) }, error: $ui.exportError)
             }
             HStack(spacing: 10) {
                 DiagnosisField(label: "目标", prompt: "IPv4 或域名", text: $store.targetInput)
                     .disabled(store.isRunning)
-                Picker("探测轮次", selection: roundModeBinding) {
-                    Text("100 轮").monospacedDigit().tag(true)
-                    Text("持续").tag(false)
-                }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .frame(width: 134)
-                .disabled(store.isRunning)
+                roundControls
                 DiagnosisAction(title: "开始追踪", running: store.isRunning, target: store.targetInput,
-                                start: startTracing, stop: { store.stop() })
-                    .disabled(ui.checkingEngine)
+                                start: { ui.startTracing(store) }, stop: { store.stop() })
+                    .disabled(ui.checkingEngine || (!store.isRunning && invalidRounds))
             }
-            .onSubmit(startTracing)
+            .onSubmit { ui.startTracing(store) }
+            .onChange(of: store.isRunning) { running in
+                if running { roundsFocused = false }
+            }
+            if invalidRounds {
+                Text("轮数须为 1～1000 的整数。")
+                    .font(DiagnosticTypography.detail)
+                    .foregroundStyle(.red)
+            }
             DiagnosisError(exportError: $ui.exportError, storeError: $store.errorMessage)
             statusRow
-            if store.hops.isEmpty && store.diagnosis == nil {
+            if let clashResult = ui.clashResult {
+                Text(clashResult)
+                    .font(DiagnosticTypography.detail)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let device = store.selectedInterface, !LocalNetworkContext.isTunnelDevice(device), !store.isRunning {
+                Text("逐跳探测已指定 " + device + "，可能绕过隧道。要沿用系统分流，请在参数中选择自动选路。")
+                    .font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.accent)
+            }
+            if let device = store.samplingInterface ?? store.estimatedInterface, LocalNetworkContext.isTunnelDevice(device) {
+                Text("隧道可能隐藏中间跳。逐跳探测使用 IP，无法还原按域名分流的代理路径。")
+                    .font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
+            }
+            if !store.hops.isEmpty || store.diagnosis != nil {
+                hopTable
+            } else {
                 DiagnosisPlaceholder(icon: "point.topleft.down.curvedto.point.bottomright.up",
                                      title: store.isRunning ? "正在发现路径…" : "等待追踪",
                                      detail: "查看逐跳丢包与延迟，判断异常是否持续到终点。")
-            } else {
-                hopTable
             }
         }
         .diagnosisPage()
+        .onChange(of: store.targetInput) { _ in
+            ui.checkingDomain = nil
+            ui.clashResult = nil
+        }
+        .task(id: ui.checkingDomain) {
+            guard let domain = ui.checkingDomain else { return }
+            let message: String
+            do { message = try await ClashRouteCheck.check(domain: domain) }
+            catch { message = error.localizedDescription }
+            guard !Task.isCancelled, ui.checkingDomain == domain, activeTargetForTransfer == domain else { return }
+            ui.clashResult = message
+            ui.checkingDomain = nil
+        }
     }
 
     private var statusRow: some View {
@@ -306,10 +403,19 @@ struct MTRView: View {
                     .monospacedDigit().fixedSize().foregroundStyle(WorkbenchPalette.accent)
             }
             Spacer(minLength: 0)
+            if let device = store.samplingInterface ?? store.estimatedInterface {
+                Text((store.samplingInterface == nil ? "预计 " : "绑定 ") + device)
+                    .font(DiagnosticTypography.monoDetail)
+                    .help("自动选路按本机源地址推断。手选网卡会将探测绑定到指定接口。")
+            }
             if let ip = store.resolvedIP, ip != store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines) {
                 Text(ip).font(DiagnosticTypography.monoDetail).fixedSize().textSelection(.enabled)
             }
-            Button("清空") { store.clear() }
+            Button("清空") {
+                ui.checkingDomain = nil
+                ui.clashResult = nil
+                store.clear()
+            }
                 .buttonStyle(.borderless)
                 .disabled(store.isRunning)
         }
@@ -361,14 +467,30 @@ struct MTRView: View {
         }
     }
 
-    private func startTracing() {
-        guard !store.isRunning, !ui.checkingEngine,
-              !store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        store.start()
-    }
+    private var invalidRounds: Bool { ui.hasInvalidRounds(for: store.roundLimit) }
 
-    private var roundModeBinding: Binding<Bool> {
-        Binding(get: { store.roundLimit != nil }, set: { store.roundLimit = $0 ? 100 : nil })
+    private var roundControls: some View {
+        let mode = Binding(get: { ui.roundMode(for: store.roundLimit) }, set: { ui.setRoundMode($0, store: store) })
+        let text = Binding(get: { ui.roundText(for: store.roundLimit) }, set: { ui.setRoundText($0, store: store) })
+        return HStack(spacing: 8) {
+            Picker("探测轮次", selection: mode) {
+                Text("100 轮").monospacedDigit().tag(MTRPageState.RoundMode.hundred)
+                Text("持续").tag(MTRPageState.RoundMode.continuous)
+                Text("自定义").tag(MTRPageState.RoundMode.custom)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .frame(width: 180)
+            if mode.wrappedValue == .custom {
+                TextField("1–1000", text: text)
+                    .accessibilityLabel("自定义轮数")
+                    .font(DiagnosticTypography.mono)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($roundsFocused)
+                    .frame(width: 72)
+            }
+        }
+        .disabled(store.isRunning)
     }
 
     private func diagnosis(_ result: MTRDiagnosis) -> some View {
@@ -389,7 +511,7 @@ struct MTRView: View {
             hop.sampledLossPercent == nil ? nil : hop.maxMs
         }.max() ?? 10, 5)
         return GeometryReader { geometry in
-            let compact = geometry.size.width < 810
+            let compact = geometry.size.width < 874
             ScrollView {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                     if let result = store.diagnosis { diagnosis(result) }
@@ -416,6 +538,8 @@ struct MTRView: View {
             VStack(spacing: 4) {
                 Text("延迟（ms）").font(DiagnosticTypography.detail)
                 HStack(spacing: Column.spacing) {
+                    Text("发现").frame(width: Column.latency, alignment: .trailing)
+                        .help("traceroute 发现时延")
                     ForEach(compact ? ["最近", "平均", "最大"] : ["最近", "平均", "最小", "最大", "抖动"], id: \.self) { name in
                         Text(name).frame(width: Column.latency, alignment: .trailing)
                     }
@@ -435,7 +559,8 @@ struct MTRView: View {
 
     private func hopRow(_ hop: MTRHopItem, scaleMax: Double, compact: Bool) -> some View {
         let suspect = store.diagnosis?.suspectHop == hop.hop
-        let loss = hop.sampledLossPercent
+        let ip = hop.ip == "*" ? nil : hop.ip
+        let loss = ip == nil ? nil : hop.sampledLossPercent
         let last = loss == nil ? nil : hop.lastMs
         let average = loss == nil ? nil : hop.avgMs
         let best = loss == nil ? nil : hop.minMs
@@ -454,17 +579,23 @@ struct MTRView: View {
             }
             .frame(width: Column.hop, alignment: .leading)
             VStack(alignment: .leading, spacing: 3) {
-                if let ip = hop.ip {
-                    Text(ip).font(DiagnosticTypography.mono.weight(.medium)).textSelection(.enabled)
-                    if let host = hop.hostname, !host.isEmpty, host != ip {
-                        Text(host)
-                            .font(DiagnosticTypography.monoDetail)
-                            .foregroundStyle(WorkbenchPalette.muted)
-                            .truncationMode(.middle)
-                            .help(host)
+                if let ip {
+                    Text(ip).font(DiagnosticTypography.mono.weight(.medium))
+                        .fixedSize(horizontal: true, vertical: false)
+                        .textSelection(.enabled)
+                    HStack(spacing: 6) {
+                        DiagnosticPill(text: IPv4Scope.label(for: ip), tint: WorkbenchPalette.accent)
+                            .fixedSize()
+                        if store.resolvePTR, let host = hop.hostname, !host.isEmpty, host != ip {
+                            Text(host)
+                                .font(DiagnosticTypography.monoDetail)
+                                .foregroundStyle(WorkbenchPalette.muted)
+                                .truncationMode(.middle)
+                                .help(host)
+                        }
                     }
                 } else {
-                    Text("\(Text("*").font(DiagnosticTypography.mono)) 无回应")
+                    Text("\(Text("*").font(DiagnosticTypography.mono)) 未响应")
                         .foregroundStyle(WorkbenchPalette.muted)
                         .help("此跳未返回路径探测响应。")
                 }
@@ -477,6 +608,7 @@ struct MTRView: View {
                 .monospacedDigit()
                 .foregroundStyle(loss == nil ? WorkbenchPalette.muted : WorkbenchPalette.ink)
                 .frame(width: Column.sent, alignment: .trailing)
+            hopRTTCell(ip == nil ? nil : hop.discoveryRTT, format: "%.2f")
             hopRTTCell(last)
             hopRTTCell(average)
             if !compact { hopRTTCell(best) }
@@ -490,7 +622,7 @@ struct MTRView: View {
         .background(suspect ? Color.orange.opacity(0.08) : Color.clear)
         .contentShape(Rectangle())
         .contextMenu {
-            if let ip = hop.ip {
+            if let ip {
                 let sendHop = hopTransferAction(for: ip)
                 Button("复制跳点 IP") { _ = DiagnosticExporterUI.copyText(ip) }
                 Divider()
@@ -501,8 +633,8 @@ struct MTRView: View {
         }
     }
 
-    private func hopRTTCell(_ value: Double?) -> some View {
-        Text(value.map { String(format: "%.1f", $0) } ?? "—")
+    private func hopRTTCell(_ value: Double?, format: String = "%.1f") -> some View {
+        Text(value.map { String(format: format, $0) } ?? "—")
             .monospacedDigit()
             .foregroundStyle(value == nil ? WorkbenchPalette.muted : WorkbenchPalette.ink)
             .frame(width: Column.latency, alignment: .trailing)
@@ -521,10 +653,6 @@ struct MTRView: View {
     private var activeTargetForTransfer: String? {
         let trimmed = store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
-    }
-
-    private var fullEquivalentCLI: String {
-        store.samplingCommand ?? store.equivalentCommandPreview
     }
 }
 

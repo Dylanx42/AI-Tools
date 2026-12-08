@@ -459,6 +459,24 @@ enum CIDRExpander {
     }
 }
 
+enum IPv4Scope {
+    // Match the most specific exceptions first. A public address does not imply reachability.
+    private static let ranges: [(Prefix, String)] = [
+        ("10.0.0.0/8", "私网"), ("172.16.0.0/12", "私网"), ("192.168.0.0/16", "私网"),
+        ("100.64.0.0/10", "共享地址"), ("169.254.0.0/16", "链路本地"), ("127.0.0.0/8", "环回"),
+        ("198.18.0.0/15", "基准测试"), ("192.0.2.0/24", "文档示例"),
+        ("198.51.100.0/24", "文档示例"), ("203.0.113.0/24", "文档示例"),
+        ("192.0.0.9/32", "公网"), ("192.0.0.10/32", "公网"), ("192.0.0.0/24", "协议专用"),
+        ("192.88.99.0/24", "特殊用途"), ("224.0.0.0/4", "组播"),
+        ("255.255.255.255/32", "广播"), ("240.0.0.0/4", "保留"), ("0.0.0.0/8", "本网络")
+    ].map { (try! Prefix($0.0), $0.1) }
+
+    static func label(for ip: String) -> String {
+        guard let number = Prefix.number(ip) else { return "未知" }
+        return ranges.first { $0.0.contains(number) }?.1 ?? "公网"
+    }
+}
+
 struct LocalInterfaceSnapshot: Codable, Equatable, Sendable {
     let serviceName: String
     let device: String
@@ -476,6 +494,31 @@ struct LocalNetworkContext: Codable, Equatable, Sendable {
     let defaultExitDevice: String?
     let primaryIPv4: String?
     let interfaces: [LocalInterfaceSnapshot]
+
+    // UDP connect selects a local source address without transmitting a datagram.
+    func estimatedDevice(for target: String) -> String? {
+        var remote = sockaddr_in()
+        remote.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        remote.sin_family = sa_family_t(AF_INET)
+        remote.sin_port = UInt16(33434).bigEndian
+        guard inet_pton(AF_INET, target, &remote.sin_addr) == 1 else { return nil }
+        let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return nil }
+        defer { Darwin.close(fd) }
+        var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        var local = sockaddr_in()
+        let connected = withUnsafePointer(to: &remote) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { Darwin.connect(fd, $0, size) }
+        }
+        guard connected == 0 else { return nil }
+        let status = withUnsafeMutablePointer(to: &local) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &size) }
+        }
+        guard status == 0 else { return nil }
+        let address = Prefix.address(UInt32(bigEndian: local.sin_addr.s_addr))
+        let candidates = interfaces.filter { $0.ipv4Address == address && $0.linkActive != false }
+        return candidates.count == 1 ? candidates[0].device : nil
+    }
 
     static func diagnosticInterfaces(_ list: [Service], defaultDevice: String?) -> [LocalInterfaceSnapshot] {
         let tunnels = liveIPv4Tunnels()
