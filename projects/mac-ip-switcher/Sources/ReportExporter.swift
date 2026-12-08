@@ -113,11 +113,13 @@ enum ReportExporter {
     @MainActor
     static func payload(from store: MTRStore, context: LocalNetworkContext? = nil) -> DiagnosticReportPayload {
         let localContext = store.samplingContext ?? context ?? .capture()
-        let headers = ["跳数", "IP", "主机名", "发送", "丢包率(%)", "最近(ms)", "最小(ms)", "平均(ms)", "最大(ms)", "抖动(ms)"]
+        let headers = ["跳数", "IP", "地址类型", "主机名", "发现(ms)", "发送", "丢包率(%)", "最近(ms)", "最小(ms)", "平均(ms)", "最大(ms)", "抖动(ms)"]
         let rows = store.hops.map { hop in
             DiagnosticReportRow(cells: [
                 "跳数": "\(hop.hop)",
                 "IP": hop.ip ?? "*",
+                "地址类型": hop.ip.map(IPv4Scope.label(for:)) ?? "—",
+                "发现(ms)": formatOptional(hop.discoveryRTT),
                 "主机名": hop.hostname ?? "—",
                 "发送": "\(hop.sampledLossPercent == nil ? 0 : hop.stats.sent)",
                 "丢包率(%)": formatOptional(hop.sampledLossPercent, decimals: 1),
@@ -138,6 +140,11 @@ enum ReportExporter {
         }
         if store.samplingCommand != nil {
             conclusions.append(localContext.diagnosticRouteScope(interface: store.samplingInterface))
+            if let device = store.estimatedInterface {
+                conclusions.append("根据目标的本地源地址推断出接口为 \(device)，隧道可能隐藏中间跳。")
+            } else if mode == .nativeTwoPhase, store.samplingInterface != nil {
+                conclusions.append("已用 IP_BOUND_IF 绑定接口。系统 traceroute 的 -i 仅选源地址，复核路径可能不同。")
+            }
             if mode == .nativeTwoPhase {
                 conclusions.append("复核命令仅覆盖逐跳发现。随后由内置 ICMP 对有地址的跳点采样。星号处无可归属的采样，样本数按各跳已发送探测累计。")
             } else {

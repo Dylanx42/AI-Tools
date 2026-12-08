@@ -5,6 +5,72 @@ private func expectEvidence(_ condition: @autoclosure () -> Bool, _ message: Str
     guard condition() else { throw FieldError("诊断证据回归第 \(line) 行：\(message)") }
 }
 
+@MainActor
+private func testNativeTracerouteDiscovery() throws {
+    let target = "203.0.113.10"
+    let expired = MTRHopSampling.discoveredHops("1  \(target)  1 ms\n2  *", targetIP: target, capacity: 4)
+    try expectEvidence(expired.allSatisfy { !$0.isTarget }, "后续仍有跳点时不能将同地址的中间跳视为终点")
+    let last = MTRHopSampling.discoveredHops("30  \(target)  1 ms\n", targetIP: target, capacity: 4)
+    try expectEvidence(last.last?.isTarget == true, "最后允许的 TTL 也可到达目标")
+    let store = MTRStore()
+    store.targetInput = target
+    try expectEvidence(store.equivalentCommandPreview.hasPrefix("/usr/sbin/traceroute -I -n"),
+                       "自动选路默认使用 ICMP traceroute")
+    store.selectedInterface = "utun7"
+    try expectEvidence(store.equivalentCommandPreview.contains(" -I ") &&
+        store.equivalentCommandPreview.hasSuffix(" -i utun7 -- \(target)"), "手选接口的 ICMP 命令保留接口参数")
+    let udpArgs = MTRTraceProbe.udp.arguments(target: target, interface: "utun7")
+    try expectEvidence(!udpArgs.contains("-I") && Array(udpArgs.suffix(4)) == ["-i", "utun7", "--", target],
+                       "UDP 回退沿用指定接口")
+
+    try expectEvidence(MTRStore.mtrJSONRequest(target: target, interface: nil, roundLimit: nil) == nil &&
+        MTRStore.mtrJSONRequest(target: target, interface: "utun7", roundLimit: 1) == nil,
+        "持续采样与手选接口使用原生引擎")
+    for limit in [1, 1000] {
+        let request = MTRStore.mtrJSONRequest(target: target, interface: nil, roundLimit: limit)
+        try expectEvidence(request?.arguments == ["-n", "--json", "-c", String(limit), "-i", "1", "--", target] &&
+            (request?.timeout ?? 0) > TimeInterval(limit), "外部 mtr 按用户轮数探测，进程超时覆盖完整轮次")
+    }
+
+    let partialOutput = "1  192.0.2.1  1.25 ms\r\n2  *\n3  traceroute: wrote \(target) 40 chars, ret=-1\n4  \(target)  4.20 ms"
+    let partial = MTRHopSampling.discoveredHops(partialOutput, targetIP: target, capacity: 20, completeLinesOnly: true)
+    try expectEvidence(partial.map(\.hop) == [1, 2] && !partial.contains(where: \.isTarget),
+                       "进程部分输出只保留完整跳行，发送错误与未结束的目标行不能成为路径证据")
+    try expectEvidence(partial[0].discoveryRTT == 1.25 && partial[0].stats.sent == 0 &&
+        partial[1].ip == nil && partial[1].discoveryRTT == nil, "发现 RTT 独立于采样，星号行保持空")
+    let complete = MTRHopSampling.discoveredHops(partialOutput + "\n", targetIP: target, capacity: 20, completeLinesOnly: true)
+    try expectEvidence(complete.last?.isTarget == true && complete.last?.discoveryRTT == 4.20,
+                       "完整 ICMP 目标行保留发现 RTT")
+
+    func output(code: Int32, reason: Process.TerminationReason) -> ProcessRunResult {
+        ProcessRunResult(executablePath: MTRTraceProbe.executable, arguments: [], exitCode: code,
+                         terminationReason: reason, stdout: Data(partialOutput.utf8), stderr: Data(),
+                         stdoutTruncated: false, stderrTruncated: false, duration: 0.1)
+    }
+    try expectEvidence(MTRTraceProbe.icmp.executionIssue(output(code: 0, reason: .exit)) == nil,
+                       "正常退出不被标为命令失败")
+    try expectEvidence(MTRTraceProbe.icmp.executionIssue(output(code: 1, reason: .exit))?.contains("退出码 1") == true,
+                       "非零退出即使有跳行也保留真实退出状态")
+    let signalIssue = MTRTraceProbe.udp.executionIssue(output(code: SIGTERM, reason: .uncaughtSignal))
+    try expectEvidence(signalIssue?.contains("终止信号 \(SIGTERM)") == true, "进程被信号终止与普通退出区分")
+
+    let hops = MTRHopSampling.discoveredHops("1  *", targetIP: target, capacity: 1000)
+    var stats = RollingPingStats(bufferCapacity: 1000)
+    stats.recordICMPOutcome(.reply(rttMs: 4.2, sourceIP: target), seq: 1)
+    stats.recordICMPOutcome(.timeout, seq: 2)
+    stats.recordICMPOutcome(.unreachable(errno: ENETUNREACH), seq: 3)
+    let diagnosis = MTRDiagnostics.analyze(hops: hops, endpoint: (target, stats),
+                                           traceIssues: ["ICMP traceroute 执行超时（35.0 秒）。"])
+    try expectEvidence(hops.count == 1 && hops[0].ip == nil && hops[0].stats.sent == 0 &&
+        diagnosis.severity == .partialBlind && diagnosis.suspectHop == nil, "独立终点采样不占用跳号")
+    for fact in ["1/2 次应答", "50.0%", "4.2 ms", "终点跳数未证实", "执行超时"] {
+        try expectEvidence(diagnosis.detail.contains(fact), "终点或追踪状态遗漏 \(fact)")
+    }
+
+    let legacyHop = try JSONDecoder().decode(MTRHopItem.self, from: JSONEncoder().encode(hops[0]))
+    try expectEvidence(legacyHop.discoveryRTT == nil, "旧快照缺少发现 RTT 时可解码")
+}
+
 private func testPathEvidence() throws {
     let target = "203.0.113.10"
     let header = "traceroute to \(target) (\(target)), 30 hops max, 60 byte packets"
@@ -242,6 +308,7 @@ func diagnosticEvidenceTests() throws {
                                       defaultExitDescription: "Wi-Fi（en0）", defaultExitDevice: "en0",
                                       primaryIPv4: "192.0.2.12", interfaces: [])
     try testPathEvidence()
+    try testNativeTracerouteDiscovery()
     try testJointEvidence(context: context)
     try testMTRSamplingContext(context: context)
     try testJointNmapExitStatus()

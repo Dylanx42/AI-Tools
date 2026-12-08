@@ -16,6 +16,12 @@ struct IPv4Configuration: Equatable {
     var address: String { (values[Self.addressesKey] as? [String])?.first ?? "" }
     var mask: String { (values[Self.masksKey] as? [String])?.first ?? "" }
     var router: String { values[Self.routerKey] as? String ?? "" }
+    var hasUsableAddress: Bool { address != "0.0.0.0" && validIP(address) }
+
+    func matchesManual(_ settings: ManualIPv4) -> Bool {
+        isManual && (values[Self.addressesKey] as? [String]) == [settings.address] &&
+            (values[Self.masksKey] as? [String]) == [settings.mask] && router == (settings.gateway ?? "")
+    }
 
     var modeLabel: String {
         switch method {
@@ -112,6 +118,24 @@ struct Service {
 
     var canConfigure: Bool { enabled && ipv4Enabled }
     var recoveryKey: String { "\(locationID)/\(id)" }
+
+    var runningIPv4: IPv4Configuration? {
+        guard canConfigure, devicePresent, linkActive != false, current.hasUsableAddress else { return nil }
+        return current
+    }
+
+    var pendingStaticIPv4: IPv4Configuration? {
+        guard config.isManual, config.hasUsableAddress else { return nil }
+        let live = runningIPv4
+        return live?.address == config.address && live?.mask == config.mask && live?.router == config.router ? nil : config
+    }
+
+    var runtimeIPv4Text: String {
+        if let live = runningIPv4 { return live.address }
+        if !devicePresent { return "设备未接入" }
+        if linkActive == false { return "链路断开" }
+        return "暂无"
+    }
 }
 
 private let preferencesName = "IP 快捷设置" as CFString

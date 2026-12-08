@@ -278,6 +278,7 @@ struct ReturnFocus {
         current.font = .systemFont(ofSize: 13)
         current.textColor = WorkbenchPalette.secondary
         current.isSelectable = true
+        current.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         body.setCustomSpacing(5, after: tools)
         body.addFullWidth(current)
 
@@ -337,6 +338,7 @@ struct ReturnFocus {
             text.font = .systemFont(ofSize: 13)
             text.textColor = WorkbenchPalette.text
             text.isSelectable = true
+            text.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
 
         details.target = self
@@ -825,6 +827,16 @@ struct ReturnFocus {
             button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             presets.addFullWidth(button)
         }
+    }
+
+    func showCurrent(_ service: Service?, matchingPreset: String?) {
+        guard let service else {
+            current.stringValue = "请连接或选择有线网卡。"
+            return
+        }
+        let state = service.pendingStaticIPv4 == nil ? "当前配置" : "当前配置（静态 IPv4 未生效）"
+        current.stringValue = "\(service.device) · \(service.name)\n运行 IPv4　\(service.runtimeIPv4Text)\n\(state)　\(service.config.summary)"
+        if let matchingPreset { current.stringValue += "\n匹配预设　\(matchingPreset)" }
     }
 
     func fill(_ target: IPv4Configuration) {

@@ -27,7 +27,7 @@ struct ChangePlan {
     let target: IPv4Configuration
     var route: RouteChange = .none
     var probe = false
-    var name = ""
+    var presetName: String? = nil
     var restoring = false
 }
 
@@ -54,8 +54,13 @@ struct OperationSnapshot: Codable {
     let runtime: String
     let exit: String
     let routeResult: String
+    let matchedPresetName: String?
+    var configurationWithPreset: String {
+        guard let matchedPresetName else { return configuration }
+        return "\(configuration)\n匹配预设　\(matchedPresetName)"
+    }
     var text: String {
-        "\(device) · \(phase.rawValue)\n原配置　\(original)\n目标　\(target)\n临时路由　\(route)\n系统配置　\(configuration)\n接口状态　\(runtime)\n默认出口　\(exit)\n\(routeResult)"
+        "\(device) · \(phase.rawValue)\n原配置　\(original)\n目标　\(target)\n临时路由　\(route)\n系统配置　\(configurationWithPreset)\n接口状态　\(runtime)\n默认出口　\(exit)\n\(routeResult)"
     }
 }
 
@@ -82,7 +87,8 @@ struct SwitchReport {
             original: service.config.summary, target: target.summary, route: plan.route.detail, phase: phase,
             restoring: plan.restoring, probe: plan.probe, events: events,
             configuration: ip, runtime: runtime?.text ?? "尚未采样",
-            exit: after.map { before.comparison(to: $0) } ?? "尚未采样", routeResult: note)
+            exit: after.map { before.comparison(to: $0) } ?? "尚未采样", routeResult: note,
+            matchedPresetName: !plan.probe && receipt?.accepted == true ? plan.presetName : nil)
     }
 }
 

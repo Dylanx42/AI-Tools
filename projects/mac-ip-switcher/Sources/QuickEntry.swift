@@ -11,6 +11,11 @@ import Combine
     private let wireName = label("未选择", color: WorkbenchPalette.secondary)
     private let wireIP = NSButton()
     private let noWireIP = label("暂无 IPv4", color: WorkbenchPalette.secondary)
+    private let configuredWireIP = NSButton()
+    private let wirePreset = label("")
+    private var wireRuntimeRow: NSStackView!
+    private var wireConfiguredRow: NSStackView!
+    private var wirePresetRow: NSStackView!
     private let pingStatus = label("", color: WorkbenchPalette.secondary)
     private let pingTotal = label("")
     private let pingAlive = label("")
@@ -48,7 +53,10 @@ import Combine
     private struct Configuration: Equatable {
         let serviceKey: String?
         let wireName: String
-        let wireIP: String?
+        let runningIP: String?
+        let configuredIP: String?
+        let runtimeText: String?
+        let presetName: String?
         let presets: [Preset]
         let unread: Bool
         let canRestore: Bool
@@ -139,18 +147,24 @@ import Combine
         tunnelRows.addArrangedSubview(noTunnel)
         let tunnelRow = networkRow("IPv4 隧道", value: tunnelRows)
         tunnelRow.alignment = .top
-        wireName.lineBreakMode = .byTruncatingTail
-        wireName.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        for label in [wireName, wirePreset] {
+            label.lineBreakMode = .byTruncatingTail
+            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        }
         configureCopyButton(wireIP)
-        let wireValue = NSStackView(views: [wireName, wireIP, noWireIP])
-        wireValue.spacing = 6
+        configureCopyButton(configuredWireIP)
+        wireRuntimeRow = networkRow("运行地址", value: NSStackView(views: [wireIP, noWireIP]))
+        wireConfiguredRow = networkRow("已配置 IPv4 · 未生效", value: configuredWireIP)
+        wirePresetRow = networkRow("匹配预设", value: wirePreset)
         addRow(card([
             networkRow("默认出口", value: exit),
             tunnelRow,
-            networkRow("有线网卡", value: wireValue)
+            networkRow("有线网卡", value: wireName),
+            wireRuntimeRow,
+            wireConfiguredRow,
+            wirePresetRow
         ], spacing: 5))
-        wireIP.isHidden = true
-        noWireIP.isHidden = true
+        for row in [wireRuntimeRow, wireConfiguredRow, wirePresetRow] { row?.isHidden = true }
 
         pingAbnormal.target = self
         pingAbnormal.action = #selector(abnormalClicked)
@@ -230,26 +244,31 @@ import Combine
         updateSize()
     }
 
-    func update(_ service: Service?, presets: [Preset], unread: Bool, canRestore: Bool) {
+    func update(_ service: Service?, presets: [Preset], matchingPreset: String? = nil, unread: Bool, canRestore: Bool) {
         _ = view
-        let address = service.flatMap { service -> String? in
-            guard service.canConfigure, service.devicePresent, service.linkActive != false,
-                  service.current.address != "0.0.0.0", validIP(service.current.address) else { return nil }
-            return service.current.address
-        }
-        let display = Configuration(serviceKey: service?.recoveryKey, wireName: service.map { "\($0.name) · \($0.device)" } ?? "未选择",
-                                    wireIP: address, presets: Array(presets.prefix(2)),
+        let display = Configuration(serviceKey: service?.recoveryKey, wireName: service.map { "\($0.device) · \($0.name)" } ?? "未选择",
+                                    runningIP: service?.runningIPv4?.address, configuredIP: service?.pendingStaticIPv4?.address,
+                                    runtimeText: service?.runtimeIPv4Text, presetName: matchingPreset, presets: Array(presets.prefix(2)),
                                     unread: unread, canRestore: canRestore)
         guard configuration != display else { return }
         if configuration?.wireName != display.wireName {
             wireName.stringValue = display.wireName
             wireName.toolTip = display.wireName
         }
-        if configuration?.wireIP != address, let address {
+        if configuration?.runningIP != display.runningIP, let address = display.runningIP {
             setCopyTitle(wireIP, text: address, address: address)
         }
-        wireIP.isHidden = address == nil
-        noWireIP.isHidden = service == nil || address != nil
+        if configuration?.configuredIP != display.configuredIP, let address = display.configuredIP {
+            setCopyTitle(configuredWireIP, text: address, address: address)
+        }
+        wireIP.isHidden = display.runningIP == nil
+        noWireIP.isHidden = display.runningIP != nil
+        noWireIP.toolTip = display.runtimeText == "暂无" ? nil : display.runtimeText
+        wireRuntimeRow.isHidden = service == nil
+        wireConfiguredRow.isHidden = display.configuredIP == nil
+        wirePreset.stringValue = display.presetName ?? ""
+        wirePreset.toolTip = display.presetName
+        wirePresetRow.isHidden = display.presetName == nil
 
         if configuration?.serviceKey != display.serviceKey || configuration?.presets != display.presets {
             for button in presetButtons {
@@ -427,7 +446,10 @@ import Combine
     }
 
     @objc private func copyClicked(_ sender: NSButton) {
-        let address = sender === wireIP ? configuration?.wireIP : tunnels.first { $0.device == sender.identifier?.rawValue }?.address
+        let address: String?
+        if sender === wireIP { address = configuration?.runningIP }
+        else if sender === configuredWireIP { address = configuration?.configuredIP }
+        else { address = tunnels.first { $0.device == sender.identifier?.rawValue }?.address }
         if let address { copyIPv4(address) }
     }
     @objc private func pick(_ sender: NSButton) {

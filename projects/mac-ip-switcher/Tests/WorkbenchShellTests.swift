@@ -78,7 +78,7 @@ private func verifyQuickEntry() {
     var unplugged = wire
     unplugged.linkActive = false
     app.setCatalog([unplugged])
-    precondition(button("192.0.2.30") == nil && labels().contains("暂无 IPv4"))
+    precondition(button("192.0.2.30") != nil && labels().isSuperset(of: ["暂无 IPv4", "已配置 IPv4 · 未生效"]))
     app.setCatalog([wire])
 
     let running: [WorkbenchTab: String] = [.mtr: "第 3 轮", .nmap: "检测中", .joint: "检查路径中"]

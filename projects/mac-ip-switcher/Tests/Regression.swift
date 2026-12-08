@@ -74,6 +74,109 @@ private func runtime() {
     check(test(), "timed out")
 }
 
+@MainActor private func staticPresetAfterWrite() async {
+    let fixture = Fixture()
+    let wire = fixture.service
+    let target = fixture.manual
+    var unplugged = fixture.make(target)
+    unplugged.linkActive = false
+    let offline = unplugged
+    let other = Service(locationID: wire.locationID, id: "other", name: "备用网卡", device: "en5",
+                        enabled: true, ipv4Enabled: true, config: target, current: target, isEthernet: true)
+    let name = "机房设备维护预设（长名称用于窄窗显示）"
+    let preset = Preset(serviceID: wire.id, name: name, address: target.address, mask: target.mask, router: "")
+    let otherPreset = Preset(serviceID: other.id, name: "备用网卡预设", address: target.address, mask: target.mask, router: "")
+    let wrongMask = Preset(serviceID: wire.id, name: "掩码不同", address: target.address, mask: "255.255.0.0", router: "")
+    let wrongGateway = Preset(serviceID: wire.id, name: "网关不同", address: target.address, mask: target.mask, router: "192.0.2.1")
+    check(!preset.matches(target.settingDHCP(), serviceID: wire.id) &&
+          !preset.matches(fixture.original, serviceID: wire.id), "DHCP 或地址不符不得匹配")
+    let live = IPv4Configuration(values: target.values.merging(["Router": "192.0.2.1"]) { _, new in new })
+    let oldGateway = Service(locationID: wire.locationID, id: wire.id, name: wire.name, device: wire.device,
+                             enabled: true, ipv4Enabled: true, config: target, current: live, isEthernet: true)
+    check(oldGateway.pendingStaticIPv4 == target, "运行网关与配置不一致时仍需标记未生效")
+
+    let suite = "local.ip-switcher.test.static." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let app = AppDelegate()
+    app.defaults = defaults
+    app.presets = [otherPreset, wrongMask, wrongGateway, preset]
+    let readStarted = DispatchSemaphore(value: 0), releaseRead = DispatchSemaphore(value: 0)
+    var firstRead = true
+    app.listServices = {
+        if firstRead {
+            firstRead = false
+            readStarted.signal()
+            _ = releaseRead.wait(timeout: .now() + 3)
+            return [wire, other]
+        }
+        return [offline, other]
+    }
+    app.monitor = SwitchMonitor(duration: 0, write: { desired, service in
+        check(desired == target && service.id == wire.id, "应仅写入选中网卡的目标配置")
+        return true
+    }, ledger: fixture.ledger, route: { wifi }, runtime: { _, _ in .disconnected })
+    app.configure()
+    app.setCatalog([wire, other])
+    app.refreshCatalog(force: true)
+    let started = await withCheckedContinuation { continuation in
+        DispatchQueue.global().async {
+            continuation.resume(returning: readStarted.wait(timeout: .now() + 3) == .success)
+        }
+    }
+    check(started, "写入前应已有一次网卡读取")
+
+    let bench = app.bench
+    bench.address.stringValue = target.address
+    bench.action()
+    check(bench.targetText.stringValue.contains("目标预设　" + name), "手动输入完整匹配时应识别目标预设")
+    check(app.monitor.report?.snapshot.matchedPresetName == nil, "尚无回读不得标为匹配结果")
+    bench.action()
+    await eventually { app.monitor.report?.runtime == .disconnected }
+    releaseRead.signal()
+    await eventually { app.selected?.config == target }
+    check(bench.timeline.stringValue.contains("匹配预设　" + name), "静态配置回读成功应显示结果预设")
+    check(bench.current.stringValue.contains("运行 IPv4　链路断开") &&
+          bench.current.stringValue.contains("静态 IPv4 未生效") &&
+          bench.current.stringValue.contains("匹配预设　" + name), "断线时配置与运行状态应分别显示")
+
+    func visible(_ view: NSView) -> [NSView] {
+        guard !view.isHidden else { return [] }
+        return [view] + view.subviews.flatMap(visible)
+    }
+    let quick = app.quick
+    quick.view.setFrameSize(quick.preferredContentSize)
+    quick.view.layoutSubtreeIfNeeded()
+    let views = visible(quick.view)
+    let labels = views.compactMap { ($0 as? NSTextField)?.stringValue }
+    guard let copiedIP = views.compactMap({ $0 as? NSButton }).first(where: { $0.title == target.address }) else {
+        fatalError("缺少已配置地址的复制按钮")
+    }
+    check(quick.view.bounds.contains(copiedIP.convert(copiedIP.bounds, to: quick.view)), "复制按钮应位于菜单栏弹层内")
+    var copied: String?
+    quick.copyIPv4 = { copied = $0 }
+    copiedIP.performClick(nil)
+    check(copied == target.address && labels.contains("已配置 IPv4 · 未生效") && labels.contains(name),
+          "菜单栏应显示并能复制未生效的静态地址")
+    bench.window.setContentSize(bench.window.contentMinSize)
+    let root = bench.window.contentView!
+    root.layoutSubtreeIfNeeded()
+    let currentFrame = bench.current.convert(bench.current.bounds, to: root)
+    check(currentFrame.width > 0 && currentFrame.minX >= 0 && currentFrame.maxX <= root.bounds.maxX,
+          "窄窗内的当前配置应在正文宽度内换行")
+
+    app.setCatalog([fixture.make(target), other])
+    check(!bench.current.stringValue.contains("未生效") &&
+          !visible(quick.view).contains { ($0 as? NSTextField)?.stringValue == "已配置 IPv4 · 未生效" },
+          "链路恢复后应只显示运行地址")
+    bench.onDevice(other.recoveryKey)
+    check(bench.current.stringValue.contains(otherPreset.name) && !bench.current.stringValue.contains(name),
+          "相同参数也只能匹配所选网卡的预设")
+    bench.recent()
+    check(bench.timeline.stringValue.contains(name) && !bench.timeline.stringValue.contains(otherPreset.name),
+          "切换网卡后历史结果应保留原操作的预设")
+}
+
 @MainActor private func reviseDraftAfterCatalogRefresh() async throws {
     let fixture = Fixture()
     let wire = fixture.service
@@ -214,6 +317,7 @@ extension SwitchMonitor {
                 routes()
                 runtime()
                 try routeScenarios()
+                await staticPresetAfterWrite()
                 try await reviseDraftAfterCatalogRefresh()
                 try historyRouteTransferAfterRestart()
                 try await workbenchFlow()
@@ -222,7 +326,15 @@ extension SwitchMonitor {
                 try await pingTopRegressionTests()
                 try diagnosticEvidenceTests()
                 print("PASS all 1.3 candidate regressions")
-                print("PASS all 2.1.0 workbench regressions")
+                testBoundTrace()
+                testClashRoute()
+                check(IPv4Scope.label(for: "100.97.4.1") == "共享地址" &&
+                      IPv4Scope.label(for: "100.128.0.1") == "公网" &&
+                      IPv4Scope.label(for: "172.31.255.254") == "私网" &&
+                      IPv4Scope.label(for: "172.32.0.1") == "公网" &&
+                      IPv4Scope.label(for: "198.18.0.1") == "基准测试" &&
+                      IPv4Scope.label(for: "*") == "未知", "逐跳地址类型边界")
+                print("PASS all 2.1.1 workbench regressions")
                 exit(0)
             } catch { print(error); exit(1) }
         }

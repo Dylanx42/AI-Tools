@@ -7,66 +7,75 @@ struct TracerouteHop: Equatable, Sendable {
     let ip: String?
     let hostname: String?
     let rttMs: Double?
+    var reachedTarget: Bool? = nil
 }
 
 enum TracerouteParser {
     static func parse(_ output: String) -> [TracerouteHop] {
         var hopsByNumber: [Int: TracerouteHop] = [:]
-        let lines = output.components(separatedBy: .newlines)
-
-        for rawLine in lines {
-            let trimmed = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty else { continue }
-            let tokens = trimmed.split(whereSeparator: { $0.isWhitespace }).map(String.init)
-            guard let first = tokens.first, let hopNumber = Int(first), hopNumber >= 1, hopNumber <= 64 else {
-                continue
-            }
-
-            let rest = Array(tokens.dropFirst())
-            guard !rest.isEmpty else { continue }
-            if rest.allSatisfy({ $0 == "*" }) {
-                if hopsByNumber[hopNumber] == nil {
-                    hopsByNumber[hopNumber] = TracerouteHop(hop: hopNumber, ip: nil, hostname: nil, rttMs: nil)
-                }
-                continue
-            }
-
-            var foundIP: String?
-            var foundHostname: String?
-            var foundRTT: Double?
-
-            for idx in rest.indices {
-                let tok = rest[idx]
-                if tok == "*" { continue }
-                if tok.hasPrefix("("), tok.hasSuffix(")") {
-                    let inner = String(tok.dropFirst().dropLast())
-                    if validIP(inner), foundIP == nil {
-                        foundIP = inner
-                        if idx > 0 {
-                            let prev = rest[idx - 1]
-                            if prev != "*", !validIP(prev), Double(prev) == nil {
-                                foundHostname = prev
-                            }
-                        }
-                    }
-                } else if validIP(tok), foundIP == nil {
-                    foundIP = tok
-                } else if tok == "ms", idx > 0, foundRTT == nil, let rtt = Double(rest[idx - 1]) {
-                    foundRTT = rtt
-                }
-            }
-
-            let parsed = TracerouteHop(hop: hopNumber, ip: foundIP, hostname: foundHostname, rttMs: foundRTT)
-            if let existing = hopsByNumber[hopNumber] {
-                if existing.ip == nil && parsed.ip != nil {
-                    hopsByNumber[hopNumber] = parsed
-                }
-            } else {
-                hopsByNumber[hopNumber] = parsed
+        for line in output.split(whereSeparator: \.isNewline) {
+            guard let hop = parseLine(line) else { continue }
+            if hopsByNumber[hop.hop] == nil || (hopsByNumber[hop.hop]?.ip == nil && hop.ip != nil) {
+                hopsByNumber[hop.hop] = hop
             }
         }
+        return hopsByNumber.values.sorted { $0.hop < $1.hop }
+    }
 
-        return hopsByNumber.keys.sorted().compactMap { hopsByNumber[$0] }
+    private static func parseLine(_ line: Substring) -> TracerouteHop? {
+        let tokens = line.split(whereSeparator: \.isWhitespace)
+        guard tokens.count >= 2, let hop = Int(tokens[0]), (1...64).contains(hop) else { return nil }
+        guard let addressIndex = tokens.indices.dropFirst().first(where: { tokens[$0] != "*" }) else {
+            return TracerouteHop(hop: hop, ip: nil, hostname: nil, rttMs: nil)
+        }
+
+        let address = String(tokens[addressIndex])
+        var nextIndex = addressIndex + 1
+        let ip: String
+        let hostname: String?
+        if nextIndex < tokens.count, tokens[nextIndex].hasPrefix("("), tokens[nextIndex].hasSuffix(")") {
+            ip = String(tokens[nextIndex].dropFirst().dropLast())
+            hostname = validIP(address) ? nil : address
+            nextIndex += 1
+        } else {
+            ip = address
+            hostname = nil
+        }
+        guard validIP(ip) else { return nil }
+        let rtt: Double?
+        if nextIndex + 1 < tokens.count, tokens[nextIndex + 1] == "ms",
+           let value = Double(tokens[nextIndex]), value.isFinite, value >= 0 {
+            rtt = value
+        } else {
+            rtt = nil
+        }
+        return TracerouteHop(hop: hop, ip: ip, hostname: hostname, rttMs: rtt)
+    }
+}
+
+enum MTRTraceProbe: String {
+    case icmp = "ICMP"
+    case udp = "UDP"
+
+    static let executable = "/usr/sbin/traceroute"
+
+    func arguments(target: String, interface: String?) -> [String] {
+        var args = self == .icmp ? ["-I"] : []
+        args += ["-n", "-q", "1", "-w", "1", "-m", "30"]
+        if let interface {
+            args += ["-i", interface]
+        }
+        return args + ["--", target]
+    }
+
+    func executionIssue(_ result: ProcessRunResult) -> String? {
+        guard result.terminationReason != .exit || result.exitCode != 0 else { return nil }
+        let status = result.terminationReason == .uncaughtSignal
+            ? "终止信号 \(result.exitCode)" : "退出码 \(result.exitCode)"
+        let detail = result.stderrString.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty && !$0.hasPrefix("traceroute to ") }
+        return "\(rawValue) traceroute 执行失败（\(status)）。" + (detail.map { " \($0.prefix(200))" } ?? "")
     }
 }
 
@@ -77,6 +86,7 @@ struct MTRHopItem: Identifiable, Equatable, Codable, Sendable {
     var hostname: String?
     var isTarget: Bool
     var stats: RollingPingStats
+    let discoveryRTT: Double?
 
     struct ReportedRTT: Equatable, Codable, Sendable {
         let last: Double?
@@ -103,13 +113,15 @@ struct MTRHopItem: Identifiable, Equatable, Codable, Sendable {
         ip: String? = nil,
         hostname: String? = nil,
         isTarget: Bool = false,
-        stats: RollingPingStats = RollingPingStats(bufferCapacity: 300)
+        stats: RollingPingStats = RollingPingStats(bufferCapacity: 300),
+        discoveryRTT: Double? = nil
     ) {
         self.hop = hop
         self.ip = ip
         self.hostname = hostname
         self.isTarget = isTarget
         self.stats = stats
+        self.discoveryRTT = discoveryRTT
     }
 }
 
@@ -127,16 +139,27 @@ extension RollingPingStats {
 }
 
 enum MTRHopSampling {
-    static func discoveredHops(_ output: String, targetIP: String, capacity: Int) -> [MTRHopItem] {
-        TracerouteParser.parse(output).map { hop in
-            MTRHopItem(
-                hop: hop.hop,
-                ip: hop.ip,
-                hostname: hop.hostname,
-                isTarget: hop.ip == targetIP,
-                stats: RollingPingStats(bufferCapacity: capacity)
-            )
+    static func discoveredHops(
+        _ output: String, targetIP: String, capacity: Int, completeLinesOnly: Bool = false
+    ) -> [MTRHopItem] {
+        let text: String
+        if completeLinesOnly {
+            guard let end = output.lastIndex(where: \.isNewline) else { return [] }
+            text = String(output[..<end])
+        } else {
+            text = output
         }
+        let path = TracerouteParser.parse(text)
+        return path.map { hop in
+            var result = item(hop, targetIP: targetIP, capacity: capacity)
+            if hop.hop != path.last?.hop { result.isTarget = false }
+            return result
+        }
+    }
+
+    static func item(_ hop: TracerouteHop, targetIP: String, capacity: Int) -> MTRHopItem {
+        MTRHopItem(hop: hop.hop, ip: hop.ip, hostname: hop.hostname, isTarget: hop.reachedTarget ?? (hop.ip == targetIP),
+                   stats: RollingPingStats(bufferCapacity: capacity), discoveryRTT: hop.rttMs)
     }
 
     static func probeRound(
@@ -200,7 +223,36 @@ struct MTRDiagnosis: Equatable, Codable, Sendable {
 }
 
 enum MTRDiagnostics {
-    static func analyze(hops: [MTRHopItem]) -> MTRDiagnosis {
+    static func analyze(
+        hops: [MTRHopItem], endpoint: (ip: String, stats: RollingPingStats)? = nil, traceIssues: [String] = []
+    ) -> MTRDiagnosis {
+        let result: MTRDiagnosis
+        if let endpoint {
+            let stats = endpoint.stats
+            var summary = "暂无有效样本"
+            if stats.sent > 0 {
+                summary = String(format: "收到 %d/%d 次应答，丢包 %.1f%%", stats.received, stats.sent, stats.lossPercent)
+                if let avg = stats.avgMs {
+                    summary += String(format: "，平均 %.1f ms", avg)
+                }
+            }
+            result = MTRDiagnosis(
+                severity: .partialBlind,
+                title: "终点 ICMP 独立采样",
+                detail: "\(endpoint.ip) \(summary)。终点跳数未证实，逐跳证据不足。",
+                suspectHop: nil
+            )
+        } else {
+            result = analyzePath(hops: hops)
+        }
+        guard !traceIssues.isEmpty else { return result }
+        return MTRDiagnosis(
+            severity: result.severity, title: result.title,
+            detail: ([result.detail] + traceIssues).joined(separator: " "), suspectHop: result.suspectHop
+        )
+    }
+
+    private static func analyzePath(hops: [MTRHopItem]) -> MTRDiagnosis {
         guard !hops.isEmpty else {
             return MTRDiagnosis(
                 severity: .partialBlind,
@@ -465,6 +517,7 @@ final class MTRStore: ObservableObject {
     @Published var errorMessage: String?
 
     private(set) var samplingInterface: String?
+    private(set) var estimatedInterface: String?
     private(set) var samplingCommand: String?
     private(set) var samplingEngineMode: MTREngineMode?
     private(set) var samplingContext: LocalNetworkContext?
@@ -484,13 +537,13 @@ final class MTRStore: ObservableObject {
 
     var equivalentCommandPreview: String {
         let target = resolvedIP ?? (targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "<target>" : targetInput.trimmingCharacters(in: .whitespacesAndNewlines))
-        let ifaceFlag = selectedInterface.flatMap { try? TargetValidator.validateInterface($0) }.map { " -i \($0)" } ?? ""
-        if activeEngineMode == .mtrJSON && mtrCapable {
-            let mtrIface = selectedInterface.flatMap { try? TargetValidator.validateInterface($0) }.map { " -I \($0)" } ?? ""
-            let cycles = roundLimit.map { " -c \($0)" } ?? ""
-            return "mtr -rw -n\(cycles)\(mtrIface) -- \(target)"
+        let interface = selectedInterface.flatMap { try? TargetValidator.validateInterface($0) }
+        if activeEngineMode == .mtrJSON, mtrCapable,
+           let request = Self.mtrJSONRequest(target: target, interface: interface, roundLimit: roundLimit) {
+            return (["mtr"] + request.arguments).joined(separator: " ")
         }
-        return "/usr/sbin/traceroute -n -q 1 -w 1 -m 30\(ifaceFlag) -- \(target)"
+        return ([MTRTraceProbe.executable] + MTRTraceProbe.icmp.arguments(target: target, interface: interface))
+            .joined(separator: " ")
     }
 
     static func probeUnprivilegedMtrCapability() async -> Bool {
@@ -524,6 +577,11 @@ final class MTRStore: ObservableObject {
             phaseDescription = "本机 mtr 需特权套接字，已自动保持原生免密双阶段引擎。"
             return
         }
+        if mode == .mtrJSON && (roundLimit == nil || selectedInterface != nil) {
+            activeEngineMode = .nativeTwoPhase
+            phaseDescription = "持续采样和指定出接口使用原生引擎。"
+            return
+        }
         activeEngineMode = mode
     }
 
@@ -534,6 +592,7 @@ final class MTRStore: ObservableObject {
         currentRound = 0
         resolvedIP = nil
         samplingInterface = nil
+        estimatedInterface = nil
         samplingCommand = nil
         samplingEngineMode = nil
         samplingContext = nil
@@ -563,6 +622,7 @@ final class MTRStore: ObservableObject {
         currentRound = 0
         resolvedIP = nil
         samplingInterface = nil
+        estimatedInterface = nil
         samplingCommand = nil
         samplingEngineMode = nil
         samplingContext = nil
@@ -605,14 +665,20 @@ final class MTRStore: ObservableObject {
             }.value
             guard activeRunID == runID, !Task.isCancelled else { return }
             samplingContext = .capture()
+            estimatedInterface = validInterface == nil ? samplingContext?.estimatedDevice(for: targetIP) : nil
             resolvedIP = targetIP
             samplingInterface = validInterface
 
-            if activeEngineMode == .mtrJSON, mtrCapable, let mtrURL = ToolLocator.find("mtr") {
-                try await runMtrJSON(runID: runID, mtrURL: mtrURL, targetIP: targetIP, interface: validInterface)
+            if activeEngineMode == .mtrJSON, mtrCapable,
+               let request = Self.mtrJSONRequest(target: targetIP, interface: validInterface, roundLimit: roundLimit),
+               let mtrURL = ToolLocator.find("mtr") {
+                try await runMtrJSON(
+                    runID: runID, mtrURL: mtrURL, targetIP: targetIP, args: request.arguments, timeout: request.timeout
+                )
                 return
             }
 
+            activeEngineMode = .nativeTwoPhase
             try await runTwoPhaseEngine(runID: runID, targetIP: targetIP, interface: validInterface)
         } catch is CancellationError {
             guard activeRunID == runID else { return }
@@ -627,14 +693,20 @@ final class MTRStore: ObservableObject {
         }
     }
 
-    private func runMtrJSON(runID: UUID, mtrURL: URL, targetIP: String, interface: String?) async throws {
+    static func mtrJSONRequest(
+        target: String, interface: String?, roundLimit: Int?
+    ) -> (arguments: [String], timeout: TimeInterval)? {
+        guard interface == nil, let roundLimit else { return nil }
+        let rounds = max(1, roundLimit)
+        let args = ["-n", "--json", "-c", String(rounds), "-i", "1", "--", target]
+        return (args, max(120.0, TimeInterval(rounds) + 30.0))
+    }
+
+    private func runMtrJSON(
+        runID: UUID, mtrURL: URL, targetIP: String, args: [String], timeout: TimeInterval
+    ) async throws {
         guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
         phaseDescription = "正在运行 mtr --json…"
-        var args = ["-n", "--json", "-c", String(max(1, roundLimit ?? 10))]
-        if let interface {
-            args.append(contentsOf: ["-I", interface])
-        }
-        args.append(contentsOf: ["--", targetIP])
         samplingEngineMode = .mtrJSON
         samplingCommand = (["mtr"] + args).joined(separator: " ")
 
@@ -649,13 +721,15 @@ final class MTRStore: ObservableObject {
         let result = try await SafeProcessRunner.run(
             executableURL: mtrURL,
             arguments: args,
-            timeout: 120.0,
+            timeout: timeout,
             handle: localHandle
         )
         guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
-        guard result.exitCode == 0 else {
+        guard result.terminationReason == .exit, result.exitCode == 0 else {
             let msg = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw FieldError(msg.isEmpty ? "mtr 执行失败（退出码 \(result.exitCode)）。" : msg)
+            let status = result.terminationReason == .uncaughtSignal
+                ? "终止信号 \(result.exitCode)" : "退出码 \(result.exitCode)"
+            throw FieldError(msg.isEmpty ? "mtr 执行失败（\(status)）。" : msg)
         }
         hops = try MTRJSONParser.parse(result.stdout, targetIP: targetIP)
         diagnosis = MTRDiagnostics.analyze(hops: hops)
@@ -664,20 +738,14 @@ final class MTRStore: ObservableObject {
         if resolvePTR { kickoffPTRLookups() }
     }
 
-    private func runTwoPhaseEngine(runID: UUID, targetIP: String, interface: String?) async throws {
-        guard let tracerouteURL = ToolLocator.find("traceroute") else {
-            throw ProcessRunnerError.invalidExecutable("/usr/sbin/traceroute")
-        }
-
+    private func runTraceroute(
+        runID: UUID, targetIP: String, interface: String?, probe: MTRTraceProbe, capacity: Int
+    ) async throws -> (hops: [MTRHopItem], issue: String?) {
         guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
-        phaseDescription = "阶段 1/2：正在发现逐跳路由…"
-        var args = ["-n", "-q", "1", "-w", "1", "-m", "30"]
-        if let interface {
-            args.append(contentsOf: ["-i", interface])
-        }
-        args.append(contentsOf: ["--", targetIP])
-        samplingEngineMode = .nativeTwoPhase
-        samplingCommand = (["/usr/sbin/traceroute"] + args).joined(separator: " ")
+        let args = probe.arguments(target: targetIP, interface: interface)
+        phaseDescription = "阶段 1/2：正在以 \(probe.rawValue) 发现逐跳路由…"
+        samplingCommand = ([MTRTraceProbe.executable] + args).joined(separator: " ")
+        hops = []
 
         let localHandle = ProcessHandle()
         processHandle = localHandle
@@ -688,34 +756,114 @@ final class MTRStore: ObservableObject {
             }
         }
 
-        let traceOutput: String
+        let result: ProcessRunResult?
+        let issue: String?
         do {
-            let result = try await SafeProcessRunner.run(
-                executableURL: tracerouteURL,
+            let completed = try await SafeProcessRunner.run(
+                executableURL: URL(fileURLWithPath: MTRTraceProbe.executable),
                 arguments: args,
                 timeout: 35.0,
-                handle: localHandle
+                handle: localHandle,
+                emitUnterminatedStdoutLine: false,
+                onStdoutLine: { [weak self] line in
+                    guard var parsed = MTRHopSampling.discoveredHops(line, targetIP: targetIP, capacity: capacity).first else {
+                        return
+                    }
+                    parsed.isTarget = false
+                    let hop = parsed
+                    Task { @MainActor [weak self] in
+                        guard let self, self.processHandle === localHandle else { return }
+                        self.publishDiscoveredHop(hop, runID: runID)
+                    }
+                }
             )
-            traceOutput = result.stdoutString
-        } catch ProcessRunnerError.timedOut(_, let partial) {
-            traceOutput = partial?.stdoutString ?? ""
-        }
-        if activeRunID == runID, processHandle === localHandle {
-            processHandle = nil
+            result = completed
+            issue = probe.executionIssue(completed)
+        } catch ProcessRunnerError.timedOut(let seconds, let partial) {
+            result = partial
+            issue = String(format: "%@ traceroute 执行超时（%.1f 秒）。", probe.rawValue, seconds)
         }
 
         guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
+        var discovered = MTRHopSampling.discoveredHops(
+            result?.stdoutString ?? "", targetIP: targetIP, capacity: capacity, completeLinesOnly: true
+        )
+        if !discovered.isEmpty && issue != nil {
+            discovered[discovered.count - 1].isTarget = false
+        }
+        return (discovered, issue)
+    }
+
+    private func publishDiscoveredHop(_ hop: MTRHopItem, runID: UUID) {
+        guard activeRunID == runID else { return }
+        if let index = hops.firstIndex(where: { $0.hop == hop.hop }) {
+            if hops[index].ip == nil, hop.ip != nil { hops[index] = hop }
+        } else {
+            hops = (hops + [hop]).sorted { $0.hop < $1.hop }
+        }
+    }
+
+    private func discoverWithSystemTraceroute(
+        runID: UUID, targetIP: String, interface: String?, capacity: Int
+    ) async throws -> (hops: [MTRHopItem], issues: [String]) {
+        let icmpTrace = try await runTraceroute(
+            runID: runID, targetIP: targetIP, interface: interface, probe: .icmp, capacity: capacity
+        )
+        var discovered = icmpTrace.hops
+        var selectedProbe = MTRTraceProbe.icmp
+        var traceIssues: [String] = []
+        if let issue = icmpTrace.issue { traceIssues.append(issue) }
+        if icmpTrace.issue != nil || !icmpTrace.hops.contains(where: { $0.ip != nil }) {
+            let udpTrace = try await runTraceroute(
+                runID: runID, targetIP: targetIP, interface: interface, probe: .udp, capacity: capacity
+            )
+            if let issue = udpTrace.issue { traceIssues.append(issue) }
+            let icmpAddressCount = icmpTrace.hops.filter { $0.ip != nil }.count
+            let udpAddressCount = udpTrace.hops.filter { $0.ip != nil }.count
+            if udpTrace.hops.contains(where: \.isTarget) ||
+                (!icmpTrace.hops.contains(where: \.isTarget) && !udpTrace.hops.isEmpty &&
+                 udpAddressCount >= icmpAddressCount) {
+                discovered = udpTrace.hops
+                selectedProbe = .udp
+            }
+        }
+        guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
+        samplingCommand = ([MTRTraceProbe.executable] + selectedProbe.arguments(target: targetIP, interface: interface))
+            .joined(separator: " ")
+        return (discovered, traceIssues)
+    }
+
+    private func runTwoPhaseEngine(runID: UUID, targetIP: String, interface: String?) async throws {
+        let maxRounds = roundLimit ?? Int.max
         let capacity = max(120, roundLimit ?? 300)
-        hops = MTRHopSampling.discoveredHops(traceOutput, targetIP: targetIP, capacity: capacity)
+        samplingEngineMode = .nativeTwoPhase
+        let discovery: (hops: [MTRHopItem], issues: [String])
+        if let interface {
+            phaseDescription = "阶段 1/2：正在通过 \(interface) 逐跳探测…"
+            samplingCommand = equivalentCommandPreview
+            let path = try await BoundTrace.discover(targetIP: targetIP, interface: interface) { [weak self] hop in
+                Task { @MainActor in
+                    guard let self, self.session == nil else { return }
+                    self.publishDiscoveredHop(MTRHopSampling.item(hop, targetIP: targetIP, capacity: capacity), runID: runID)
+                }
+            }
+            discovery = (path.map { MTRHopSampling.item($0, targetIP: targetIP, capacity: capacity) }, [])
+        } else {
+            discovery = try await discoverWithSystemTraceroute(
+                runID: runID, targetIP: targetIP, interface: nil, capacity: capacity
+            )
+        }
+        guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
+        hops = discovery.hops
         for index in hops.indices where hops[index].hostname == nil {
             hops[index].hostname = hops[index].ip.flatMap { ptrCache[$0] }
         }
-        diagnosis = MTRDiagnostics.analyze(hops: hops)
-        if resolvePTR { kickoffPTRLookups() }
-        guard hops.contains(where: { $0.ip != nil }) else {
-            phaseDescription = "路径追踪结束，暂无可采样的跳点地址"
-            return
+        var endpoint: (ip: String, stats: RollingPingStats)? = nil
+        if !hops.contains(where: \.isTarget) {
+            endpoint = (targetIP, RollingPingStats(bufferCapacity: capacity))
         }
+        diagnosis = MTRDiagnostics.analyze(hops: hops, endpoint: endpoint, traceIssues: discovery.issues)
+        if resolvePTR { kickoffPTRLookups() }
 
         let localSession = try ICMPProberSession(interface: interface, maxPacketsPerSecond: 100)
         defer {
@@ -727,21 +875,37 @@ final class MTRStore: ObservableObject {
         guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
         session = localSession
 
-        phaseDescription = "阶段 2/2：正在并发采集各跳 ICMP 样本…"
-        let maxRounds = roundLimit ?? Int.max
+        phaseDescription = "阶段 2/2：正在采集 ICMP 样本…"
         var round = 0
         while !Task.isCancelled && activeRunID == runID && round < maxRounds {
             round += 1
             let tickStart = DispatchTime.now().uptimeNanoseconds
             let probeTimeout = max(0.35, min(intervalSeconds * 0.9, 1.5))
-            let outcomes = await MTRHopSampling.probeRound(
-                hops: hops, session: localSession, round: round, tokenPrefix: 0x4D540000, timeout: probeTimeout
+            let roundHops = hops
+            let roundNumber = round
+            async let hopOutcomes = MTRHopSampling.probeRound(
+                hops: roundHops, session: localSession, round: roundNumber, tokenPrefix: 0x4D540000, timeout: probeTimeout
             )
+            let endpointOutcome: ICMPProbeOutcome?
+            if let ip = endpoint?.ip {
+                endpointOutcome = try? await localSession.probe(
+                    toIPv4: ip, token: 0x4D540000, probeSeq: UInt32(roundNumber), timeout: probeTimeout
+                )
+            } else {
+                endpointOutcome = nil
+            }
+            let outcomes = await hopOutcomes
 
             guard !Task.isCancelled, activeRunID == runID else { break }
             MTRHopSampling.record(outcomes, round: round, in: &hops)
+            if let endpointOutcome {
+                switch endpointOutcome {
+                case .reply(_, let sourceIP) where sourceIP != targetIP: break
+                default: endpoint?.stats.recordICMPOutcome(endpointOutcome, seq: round)
+                }
+            }
             currentRound = round
-            diagnosis = MTRDiagnostics.analyze(hops: hops)
+            diagnosis = MTRDiagnostics.analyze(hops: hops, endpoint: endpoint, traceIssues: discovery.issues)
 
             if round >= maxRounds { break }
             let elapsed = Double(DispatchTime.now().uptimeNanoseconds - tickStart) / 1_000_000_000.0
@@ -750,7 +914,7 @@ final class MTRStore: ObservableObject {
         }
 
         if !Task.isCancelled, activeRunID == runID {
-            phaseDescription = "已完成 \(round) 轮路径采样"
+            phaseDescription = endpoint == nil ? "已完成 \(round) 轮路径采样" : "已完成 \(round) 轮 ICMP 采样"
         }
     }
 

@@ -27,23 +27,29 @@ struct Preset: Codable, Equatable {
         mask = try values.decode(String.self, forKey: .mask)
         router = try values.decodeIfPresent(String.self, forKey: .router) ?? ""
     }
+
+    func matches(_ configuration: IPv4Configuration, serviceID: String) -> Bool {
+        guard self.serviceID == serviceID,
+              let settings = ManualIPv4(address: address, mask: mask, gateway: router) else { return false }
+        return configuration.matchesManual(settings)
+    }
 }
 
 @MainActor
 func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool {
-    let active = service.enabled && service.linkActive != false && !service.current.address.isEmpty
-    let hasManualAddress = service.config.isManual && !service.config.address.isEmpty
-    let parameters = active ? service.current : (hasManualAddress ? service.config : nil)
-    let addressLabel = !active && hasManualAddress ? "已配置 IPv4" : "IPv4 地址"
+    let pending = service.pendingStaticIPv4
+    let parameters = pending ?? service.runningIPv4
+    let addressLabel = pending == nil ? "IPv4 地址" : "已配置 IPv4（未生效）"
     let mask = parameters?.mask ?? ""
     let gateway = parameters?.router ?? ""
-    let text = """
+    var text = """
     网卡：\(service.name)（\(service.device)）
     配置方式：\(service.config.modeLabel)
     \(addressLabel)：\(parameters?.address ?? "暂无")
     子网掩码：\(mask.isEmpty ? "—" : mask)
     网关：\(parameters == nil ? "—" : (gateway.isEmpty ? "无" : gateway))
     """
+    if pending != nil { text += "\n运行 IPv4：\(service.runtimeIPv4Text)" }
     pasteboard.prepareForNewContents(with: .currentHostOnly)
     return pasteboard.setString(text, forType: .string)
 }
@@ -57,9 +63,10 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     let popover = NSPopover()
     private var quickChanges: AnyCancellable?
     private var quickUpdateQueued = false
-    private let catalogGate = ReadGate<[Service]?>()
+    private var readingCatalog = false
     private(set) var catalog: [Service] = []
     private var loading = false
+    private var reloadCatalog = false
     private var lastLoad = -Double.infinity
     var selected: Service?
     private var selectedPreset: Preset?
@@ -332,14 +339,33 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         }
     }
     func refreshCatalog(force: Bool = false) {
-        guard !loading, force || ProcessInfo.processInfo.systemUptime - lastLoad > 1 else { return }
+        if readingCatalog {
+            reloadCatalog = reloadCatalog || force
+            return
+        }
+        guard force || ProcessInfo.processInfo.systemUptime - lastLoad > 1 else { return }
+        readingCatalog = true
         loading = true
         let list = listServices
         Task {
-            let values = await catalogGate.read(fallback: nil) { list() }
-            loading = false; lastLoad = ProcessInfo.processInfo.systemUptime
-            if let values { setCatalog(values) }
-            else { update() }
+            // End the busy indication at the UI deadline, but keep the single OS read alive.
+            let deadline = Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled else { return }
+                loading = false
+                update()
+            }
+            let values = await Task.detached(priority: .utility) { list() }.value
+            deadline.cancel()
+            readingCatalog = false
+            loading = false
+            lastLoad = ProcessInfo.processInfo.systemUptime
+            if reloadCatalog {
+                reloadCatalog = false
+                refreshCatalog(force: true)
+            } else {
+                setCatalog(values)
+            }
         }
     }
     func setCatalog(_ list: [Service]) {
@@ -390,6 +416,9 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         if let last = defaults.dictionary(forKey: "lastUsedIPv4Presets")?[service.recoveryKey] as? String { ids.append(last) }
         var seen = Set<String>()
         return (ids.compactMap { id in saved.first { $0.id == id } } + saved).filter { seen.insert($0.id).inserted }
+    }
+    private func currentPreset(for service: Service) -> String? {
+        ordered(for: service).first { $0.matches(service.config, serviceID: service.id) }?.name
     }
     private func checkpoint(_ service: Service) -> IPv4Configuration? {
         guard let v = defaults.dictionary(forKey: recoveryKey)?[service.recoveryKey] as? [String:Any] else { return nil }
@@ -500,6 +529,11 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
     private func freeze(_ plan: ChangePlan) {
         guard !monitor.busy else { return }
+        var plan = plan
+        if !plan.probe {
+            let candidates = [newPreset, selectedPreset].compactMap { $0 } + ordered(for: plan.service)
+            plan.presetName = candidates.first { $0.matches(plan.target, serviceID: plan.service.id) }?.name
+        }
         generation = UUID(); checking = false; screen = .operation
         _ = monitor.prepare(plan)
     }
@@ -517,7 +551,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
                 let name = bench.saveName.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !name.isEmpty { newPreset = Preset(serviceID: service.id, name: name, address: params.address, mask: params.mask, router: params.gateway ?? "") }
             }
-            if let p = selectedPreset, p.address != target.address || p.mask != target.mask || p.router != target.router {
+            if let p = selectedPreset, !p.matches(target, serviceID: service.id) {
                 selectedPreset = nil
             }
             let dest = bench.destination.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -593,13 +627,17 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
     private func changed() {
         if let r = monitor.report, r.phase != .draft {
+            if r.receipt?.accepted == true, let sampledAt = r.sampledAt, sampledAt != archived?.date {
+                refreshCatalog(force: true)
+            }
             if r.phase == .writing && !r.plan.probe && r.target != r.service.config {
                 defaults.set(["key": r.service.recoveryKey, "original": r.service.config.values,
                               "target": r.target.values, "device": r.service.device], forKey: "pendingRecoveryV13")
                 defaults.synchronize()
             }
-            archived = r.snapshot
-            if let data = try? JSONEncoder().encode(r.snapshot) { defaults.set(data, forKey: "lastOperationV13") }
+            let snapshot = r.snapshot
+            archived = snapshot
+            if let data = try? JSONEncoder().encode(snapshot) { defaults.set(data, forKey: "lastOperationV13") }
             if !r.phase.busy && lastTerminal != r.id {
                 defaults.removeObject(forKey: "pendingRecoveryV13")
                 lastTerminal = r.id
@@ -619,47 +657,42 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     private func update() {
         let busy = monitor.busy
         let saved = selected.map(ordered) ?? []
-        quick.update(selected, presets: busy ? [] : saved, unread: unread, canRestore: !busy && canRestore(selected))
+        quick.update(selected, presets: busy ? [] : saved, matchingPreset: selected.flatMap(currentPreset),
+                     unread: unread, canRestore: !busy && canRestore(selected))
         updateQuickOverview()
         bench.setCatalog(catalog, selected: selected, saved: saved)
-        let active = selected
-        let runtimeIP = active.flatMap { $0.devicePresent && $0.linkActive != false ? $0.current.address : nil } ?? ""
-        if let active {
-            bench.current.stringValue = "\(active.name) · \(active.device)　·　运行 IPv4　\(runtimeIP.isEmpty ? "暂无" : runtimeIP)\n当前配置　\(active.config.summary)"
-        } else {
-            bench.current.stringValue = "请连接或选择有线网卡。"
-        }
-        bench.restoreButton.isEnabled = !busy && canRestore(displayedService)
-        bench.routeUndo.isEnabled = !busy && owned != nil && owned?.serviceKey == displayedService?.recoveryKey
+        let subject = displayedService
+        bench.showCurrent(subject, matchingPreset: subject.flatMap(currentPreset))
+        bench.restoreButton.isEnabled = !busy && canRestore(subject)
+        bench.routeUndo.isEnabled = !busy && owned != nil && owned?.serviceKey == subject?.recoveryKey
         bench.detailText.stringValue = "\(RunningBuild.version) · \(RunningBuild.path)\n路由记录　\(routeStatus)"
-        if let active {
-            let hardware = [active.usb, active.hardwareAddress].compactMap { $0 }.joined(separator: " · ")
+        if let subject {
+            let hardware = [subject.usb, subject.hardwareAddress].compactMap { $0 }.joined(separator: " · ")
             if !hardware.isEmpty { bench.detailText.stringValue += "\n设备　" + hardware }
-            if !active.devicePresent { bench.current.stringValue += "\n设备未枚举，请接入 USB 网卡。" }
         }
         let report = monitor.report
         if screen == .editor {
             bench.preview.stringValue = ""
             bench.timeline.stringValue = ""
             bench.state(editing: !checking, busy: checking, primary: checking ? "正在核对路由…" : "预览方案", back: checking)
-            bench.primary.isEnabled = !checking && active?.canConfigure == true && active?.devicePresent == true
+            bench.primary.isEnabled = !checking && selected?.canConfigure == true && selected?.devicePresent == true
         } else if let data = screen == .history ? archived : report?.snapshot {
             let interrupted = screen == .history && data.phase.busy && !busy
             let phase = interrupted ? "操作中断 · 请核对系统与内核记录" : data.phase.rawValue
-            bench.current.stringValue = "\(data.device)\n原配置　\(data.original)"
-            if screen == .operation, let subject = displayedService {
-                let ip = subject.devicePresent && subject.linkActive != false ? subject.current.address : ""
-                bench.current.stringValue += "\n运行 IPv4　" + (ip.isEmpty ? "暂无" : ip)
-            }
+            if subject == nil { bench.current.stringValue = data.device }
+            bench.current.stringValue += "\n原配置　\(data.original)"
             bench.targetText.stringValue = data.probe ? "仅请求系统授权" : data.target
             bench.preview.stringValue = data.route
             let trail = data.events.dropLast().map { $0.phase.rawValue }.joined(separator: " → ")
             let heading = trail.isEmpty ? phase : "\(trail) → \(phase)"
             let draft = screen == .operation && data.phase == .draft
+            if screen == .operation, draft || busy, let name = report?.plan.presetName {
+                bench.targetText.stringValue += "\n目标预设　\(name)"
+            }
             if draft { bench.timeline.stringValue = "" }
             else if busy { bench.timeline.stringValue = heading }
             else {
-                bench.timeline.stringValue = "\(heading)\n\n系统配置　\(data.configuration)\n接口状态　\(data.runtime)\nIPv4 默认出口　\(data.exit)"
+                bench.timeline.stringValue = "\(heading)\n\n系统配置　\(data.configurationWithPreset)\n接口状态　\(data.runtime)\nIPv4 默认出口　\(data.exit)"
             }
             bench.showNote(data.routeResult)
             let times = data.events.map { "\($0.time.formatted(date: .omitted, time: .standard))  \($0.phase.rawValue)" }

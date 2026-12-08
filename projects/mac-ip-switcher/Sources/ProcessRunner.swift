@@ -179,8 +179,8 @@ private final class BoundedStreamBuffer {
         }
     }
 
-    func finish() -> Data {
-        if let onLine, !partialLine.isEmpty {
+    func finish(emitUnterminatedLine: Bool = true) -> Data {
+        if emitUnterminatedLine, let onLine, !partialLine.isEmpty {
             emitPartialLine(to: onLine)
         }
         return storage
@@ -212,6 +212,7 @@ enum SafeProcessRunner {
         timeout: TimeInterval = 30.0,
         maxOutputBytes: Int = defaultMaxOutputBytes,
         handle: ProcessHandle? = nil,
+        emitUnterminatedStdoutLine: Bool = true,
         onStdoutLine: (@Sendable (String) -> Void)? = nil,
         onStderrLine: (@Sendable (String) -> Void)? = nil
     ) async throws -> ProcessRunResult {
@@ -237,6 +238,7 @@ enum SafeProcessRunner {
             timeout: timeout,
             maxOutputBytes: max(1024, maxOutputBytes),
             handle: handle,
+            emitUnterminatedStdoutLine: emitUnterminatedStdoutLine,
             onStdoutLine: onStdoutLine,
             onStderrLine: onStderrLine
         )
@@ -256,6 +258,7 @@ private final class ProcessCoordinator: @unchecked Sendable {
     private let arguments: [String]
     private let timeout: TimeInterval
     private let handle: ProcessHandle?
+    private let emitUnterminatedStdoutLine: Bool
     private let queue = DispatchQueue(label: "local.dylan.ip-switcher.process.\(UUID().uuidString)")
     private let startTime = DispatchTime.now()
 
@@ -285,6 +288,7 @@ private final class ProcessCoordinator: @unchecked Sendable {
         timeout: TimeInterval,
         maxOutputBytes: Int,
         handle: ProcessHandle?,
+        emitUnterminatedStdoutLine: Bool,
         onStdoutLine: (@Sendable (String) -> Void)?,
         onStderrLine: (@Sendable (String) -> Void)?
     ) {
@@ -292,6 +296,7 @@ private final class ProcessCoordinator: @unchecked Sendable {
         self.arguments = arguments
         self.timeout = timeout
         self.handle = handle
+        self.emitUnterminatedStdoutLine = emitUnterminatedStdoutLine
         self.stdoutBuffer = BoundedStreamBuffer(maxBytes: maxOutputBytes, onLine: onStdoutLine)
         self.stderrBuffer = BoundedStreamBuffer(maxBytes: maxOutputBytes, onLine: onStderrLine)
     }
@@ -517,7 +522,7 @@ private final class ProcessCoordinator: @unchecked Sendable {
         }
 
         let elapsed = Double(DispatchTime.now().uptimeNanoseconds - startTime.uptimeNanoseconds) / 1_000_000_000.0
-        let outData = stdoutBuffer.finish()
+        let outData = stdoutBuffer.finish(emitUnterminatedLine: emitUnterminatedStdoutLine)
         let errData = stderrBuffer.finish()
 
         guard let cont = continuation else { return }
