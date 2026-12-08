@@ -507,6 +507,7 @@ final class MTRStore: ObservableObject {
             }
         }
     }
+    @Published private(set) var sampledTargetInput: String?
     @Published private(set) var hops: [MTRHopItem] = []
     @Published private(set) var diagnosis: MTRDiagnosis?
     @Published private(set) var isRunning: Bool = false
@@ -587,6 +588,7 @@ final class MTRStore: ObservableObject {
 
     func clear() {
         stop()
+        sampledTargetInput = nil
         hops = []
         diagnosis = nil
         currentRound = 0
@@ -628,6 +630,7 @@ final class MTRStore: ObservableObject {
         samplingContext = nil
 
         let rawTarget = targetInput
+        sampledTargetInput = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
         let rawInterface = selectedInterface
         let runID = UUID()
         activeRunID = runID
@@ -971,6 +974,7 @@ final class MTRStore: ObservableObject {
     static func sampleFixture(samplingContext: LocalNetworkContext? = nil) -> MTRStore {
         let store = MTRStore()
         store.targetInput = "10.20.88.10"
+        store.sampledTargetInput = store.targetInput
         store.resolvedIP = "10.20.88.10"
         store.selectedInterface = "en8"
         store.samplingInterface = store.selectedInterface

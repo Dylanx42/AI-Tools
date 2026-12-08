@@ -27,6 +27,8 @@ struct ReturnFocus {
     let targetText = NSTextField(wrappingLabelWithString: "")
     private var editor: NSStackView!
     private var manualFields: NSStackView!
+    private var routeEditorCard: NSView!
+    private var showsRouteEditor = true
     private var review: NSView!
     private var reviewFields: NSStackView!
     private let reviewHeading = NSTextField(labelWithString: "")
@@ -49,6 +51,7 @@ struct ReturnFocus {
     var probe: () -> Void = {}, recent: () -> Void = {}, new: () -> Void = {}, copy: () -> Void = {}, delete: () -> Void = {}
     var onQuickTransferToTab: (Int) -> Void = { _ in }
     var onTabChanged: (Int) -> Void = { _ in }
+    var onThemeSelected: (WorkbenchTheme) -> Void = { _ in }
 
     private(set) var pingTopStore = PingTopStore()
     private(set) var mtrStore = MTRStore()
@@ -87,12 +90,14 @@ struct ReturnFocus {
         window.contentMinSize = NSSize(width: 676, height: 520)
         window.delegate = self
 
-        let root = WorkbenchSurface(fill: WorkbenchPalette.paper)
+        let root = WorkbenchSurface(fill: WorkbenchPalette.paper, themedChrome: true)
         window.contentView = root
 
-        let navigation = makeHostingView(WorkbenchNavigation(selection: selection) { [weak self] tab in
+        let navigation = makeHostingView(WorkbenchNavigation(selection: selection, select: { [weak self] tab in
             self?.selectTab(tab)
-        })
+        }, selectTheme: { [weak self] theme in
+            self?.onThemeSelected(theme)
+        }))
         let contentContainer = NSView()
         let notice = WorkbenchSurface(fill: WorkbenchPalette.selection)
         diagnosticNotice.textColor = WorkbenchPalette.text
@@ -222,11 +227,11 @@ struct ReturnFocus {
     private func makeSidebar() -> NSStackView {
         let sidebar = column(spacing: 20)
         let adapter = column(spacing: 6)
-        adapter.addArrangedSubview(caption("有线网卡"))
+        adapter.addArrangedSubview(caption("网络接口"))
         devices.addItem(withTitle: "未连接")
         devices.target = self
         devices.action = #selector(selectDevice)
-        devices.setAccessibilityLabel("选择有线网卡")
+        devices.setAccessibilityLabel("选择有线或无线网卡")
         devices.cell?.lineBreakMode = .byTruncatingTail
         devices.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         adapter.addFullWidth(devices)
@@ -310,7 +315,8 @@ struct ReturnFocus {
         ))
         editor = column(spacing: 12)
         editor.addFullWidth(card(ipv4))
-        editor.addFullWidth(card(route))
+        routeEditorCard = card(route)
+        editor.addFullWidth(routeEditorCard)
         body.addFullWidth(editor)
 
         reviewHeading.font = .systemFont(ofSize: 14, weight: .semibold)
@@ -795,7 +801,7 @@ struct ReturnFocus {
 
     func setCatalog(_ list: [Service], selected: Service?, saved: [Preset]) {
         let keys = list.map(\.recoveryKey)
-        let names = list.map { "\($0.device) · \($0.name)" }
+        let names = list.map { "\($0.interfaceLabel) · \($0.device) · \($0.name)" }
         if keys != serviceKeys || names != renderedDeviceNames {
             serviceKeys = keys
             renderedDeviceNames = names
@@ -830,12 +836,15 @@ struct ReturnFocus {
     }
 
     func showCurrent(_ service: Service?, matchingPreset: String?) {
+        showsRouteEditor = service?.isWiFi != true
+        routeEditorCard.isHidden = !showsRouteEditor
+        modeChanged()
         guard let service else {
-            current.stringValue = "请连接或选择有线网卡。"
+            current.stringValue = "请选择有线网卡或 Wi-Fi。"
             return
         }
         let state = service.pendingStaticIPv4 == nil ? "当前配置" : "当前配置（静态 IPv4 未生效）"
-        current.stringValue = "\(service.device) · \(service.name)\n运行 IPv4　\(service.runtimeIPv4Text)\n\(state)　\(service.config.summary)"
+        current.stringValue = "\(service.interfaceLabel) · \(service.device) · \(service.name)\n运行 IPv4　\(service.runtimeIPv4Text)\n\(state)　\(service.config.summary)"
         if let matchingPreset { current.stringValue += "\n匹配预设　\(matchingPreset)" }
     }
 
@@ -871,6 +880,15 @@ struct ReturnFocus {
         note.isHidden = text.isEmpty
     }
 
+    func refreshAppearance() {
+        primary.refreshBezel()
+        // Native glass belongs to individual controls, not the desktop-facing window chrome.
+        window.isOpaque = true
+        window.backgroundColor = WorkbenchPalette.paper
+        window.titlebarAppearsTransparent = WorkbenchThemeSelection.shared.current != .liquidGlass
+        if let content = window.contentView { refreshTheme(in: content) }
+    }
+
     func show() { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil) }
     func windowWillClose(_ notification: Notification) { focus.relinquish(); onClosed() }
     func windowDidMiniaturize(_ notification: Notification) { focus.relinquish() }
@@ -883,6 +901,7 @@ struct ReturnFocus {
     @objc private func modeChanged() {
         manualFields.isHidden = mode.selectedSegment == 1
         for field in [address, mask, gateway, saveName] { field.isEnabled = editable && !manualFields.isHidden }
+        for field in [destination, nextHop] { field.isEnabled = editable && showsRouteEditor }
     }
     @objc private func selectPreset(_ sender: NSButton) {
         if presetIDs.indices.contains(sender.tag) { onPreset(presetIDs[sender.tag]) }

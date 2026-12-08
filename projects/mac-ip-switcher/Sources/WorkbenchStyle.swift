@@ -2,44 +2,51 @@ import AppKit
 import SwiftUI
 
 enum WorkbenchPalette {
-    static let paper = adaptive(0xFAF8F3, 0x24231F)
-    static let panel = adaptive(0xFFFEFB, 0x2B2A26)
-    static let sidebar = adaptive(0xF1EEE7, 0x201F1C)
-    static let text = adaptive(0x2D2A24, 0xF0EEE7)
-    static let secondary = adaptive(0x676259, 0xBCB7AC)
-    static let terracotta = adaptive(0x9E4A33, 0xECA48A)
-    static let onTerracotta = adaptive(0xFFFFFF, 0x2B1B14)
-    static let border = adaptive(0xDFDAD0, 0x48453F)
-    static let selection = adaptive(0xF0E3D9, 0x422F27)
+    static let paper = ThemeColorRole.paper.adaptive
+    static let panel = ThemeColorRole.panel.adaptive
+    static let sidebar = ThemeColorRole.sidebar.adaptive
+    static let text = ThemeColorRole.text.adaptive
+    static let secondary = ThemeColorRole.secondary.adaptive
+    static let terracotta = ThemeColorRole.accent.adaptive
+    static let onTerracotta = ThemeColorRole.onAccent.adaptive
+    static let border = ThemeColorRole.border.adaptive
+    static let selection = ThemeColorRole.selection.adaptive
 
-    static var canvas: Color { Color(nsColor: paper) }
-    static var surface: Color { Color(nsColor: panel) }
-    static var ink: Color { Color(nsColor: text) }
-    static var muted: Color { Color(nsColor: secondary) }
-    static var accent: Color { Color(nsColor: terracotta) }
-    static var line: Color { Color(nsColor: border) }
-    static var selectionTint: Color { Color(nsColor: selection) }
-
-    private static func adaptive(_ light: UInt32, _ dark: UInt32) -> NSColor {
-        NSColor(name: nil) { appearance in
-            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-            return NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255,
-                           green: CGFloat((hex >> 8) & 255) / 255,
-                           blue: CGFloat(hex & 255) / 255, alpha: 1)
-        }
-    }
+    static var canvas: Color { ThemeColorRole.paper.swiftUI }
+    static var surface: Color { ThemeColorRole.panel.swiftUI }
+    static var ink: Color { ThemeColorRole.text.swiftUI }
+    static var muted: Color { ThemeColorRole.secondary.swiftUI }
+    static var accent: Color { ThemeColorRole.accent.swiftUI }
+    static var line: Color { ThemeColorRole.border.swiftUI }
+    static var selectionTint: Color { ThemeColorRole.selection.swiftUI }
 }
 
 @MainActor final class WorkbenchSurface: NSView {
     private let fill: NSColor
     private let stroke: NSColor?
     private let radius: CGFloat
+    private let themedChrome: Bool
+    private var backdrop: ThemeBackdrop?
 
-    init(fill: NSColor, stroke: NSColor? = nil, radius: CGFloat = 0) {
+    init(fill: NSColor, stroke: NSColor? = nil, radius: CGFloat = 0,
+         themedChrome: Bool = false, allowsDesktopBackdrop: Bool = false) {
         self.fill = fill
         self.stroke = stroke
         self.radius = radius
+        self.themedChrome = themedChrome
         super.init(frame: .zero)
+        if themedChrome && allowsDesktopBackdrop {
+            let material = ThemeBackdrop()
+            material.autoresizingMask = [.width, .height]
+            material.apply(WorkbenchThemeSelection.shared.current)
+            backdrop = material
+            addSubview(material)
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        backdrop?.frame = bounds
     }
 
     required init?(coder: NSCoder) { nil }
@@ -50,6 +57,12 @@ enum WorkbenchPalette {
         let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
         fill.setFill()
         path.fill()
+        if themedChrome, WorkbenchThemeSelection.shared.current == .prism {
+            let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            let a = NSColor(srgbRed: 0.57, green: 0.34, blue: 0.94, alpha: dark ? 0.24 : 0.17)
+            let b = NSColor(srgbRed: 0.19, green: 0.7, blue: 0.86, alpha: dark ? 0.15 : 0.10)
+            NSGradient(starting: a, ending: b)?.draw(in: path, angle: 22)
+        }
         if let stroke {
             stroke.setStroke()
             path.stroke()
@@ -71,12 +84,33 @@ enum WorkbenchPalette {
 
     required init?(coder: NSCoder) { nil }
 
+    private var nativeGlass = false
+
+    func refreshBezel() {
+        nativeGlass = WorkbenchGlass.isEnabled(
+            theme: WorkbenchThemeSelection.shared.current,
+            reduceTransparency: NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        )
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *), nativeGlass {
+            bezelStyle = .glass
+        } else {
+            bezelStyle = .rounded
+        }
+        #endif
+        isBordered = nativeGlass
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
     override var intrinsicContentSize: NSSize {
+        if nativeGlass { return super.intrinsicContentSize }
         let size = (title as NSString).size(withAttributes: [.font: font ?? NSFont.systemFont(ofSize: 13)])
         return NSSize(width: ceil(size.width) + 26, height: max(29, ceil(size.height) + 10))
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        if nativeGlass { super.draw(dirtyRect); return }
         let path = NSBezierPath(roundedRect: bounds, xRadius: 7, yRadius: 7)
         (isEnabled ? WorkbenchPalette.terracotta : WorkbenchPalette.border).setFill()
         path.fill()

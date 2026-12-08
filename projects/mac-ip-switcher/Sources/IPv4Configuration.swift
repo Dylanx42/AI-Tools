@@ -111,6 +111,19 @@ struct Service {
     var isEthernet = false
     var wired: Bool { !isWiFi && (isEthernet || usb != nil) && device.range(of: #"^en[0-9]+$"#, options: .regularExpression) != nil }
 
+    var supportsIPv4Configuration: Bool {
+        wired || (isWiFi && device.range(of: #"^en[0-9]+$"#, options: .regularExpression) != nil)
+    }
+
+    var interfaceLabel: String { isWiFi ? "无线" : "有线" }
+
+    func matchesIPv4WriteIdentity(_ expected: Service) -> Bool {
+        supportsIPv4Configuration && expected.supportsIPv4Configuration &&
+            devicePresent && canConfigure && device == expected.device &&
+            recoveryKey == expected.recoveryKey && isWiFi == expected.isWiFi &&
+            hardwareAddress == expected.hardwareAddress
+    }
+
     var displayName: String {
         let prefix = usb == nil ? "" : "USB 有线 · "
         return "\(prefix)\(name) · \(device)"
@@ -217,10 +230,10 @@ final class IPv4Writer {
         AuthorizationFree(authorization, [])
     }
 
-    static func protectDefault(_ exit: DefaultExit, device: String) throws {
+    static func protectDefault(_ exit: DefaultExit, device: String, confirmedWiFi: Bool = false) throws {
         switch exit {
         case .unknown: throw FieldError("无法确认当前默认出口，请刷新后重试。")
-        case .interface(let current, _) where current == device:
+        case .interface(let current, _) where current == device && !confirmedWiFi:
             throw FieldError("所选有线网卡正在承载默认出口，请使用独立维护接口。")
         default: break
         }
@@ -228,11 +241,15 @@ final class IPv4Writer {
 
     /// Updates only the selected service's IPv4 protocol in the same network location.
     @discardableResult
-    func apply(_ desired: IPv4Configuration, to service: Service) throws -> Bool {
-        guard service.wired, service.devicePresent, if_nametoindex(service.device) != 0 else { throw IPv4WriteError.unavailable }
+    func apply(_ desired: IPv4Configuration, to service: Service, confirmedWiFi: Bool = false) throws -> Bool {
+        guard service.supportsIPv4Configuration, service.devicePresent, service.canConfigure,
+              if_nametoindex(service.device) != 0 else { throw IPv4WriteError.unavailable }
+        guard !service.isWiFi || desired == service.config || confirmedWiFi else {
+            throw FieldError("Wi-Fi IPv4 写入前需确认断网风险。")
+        }
         if desired == service.config {
             guard let current = services(only: service.id).first(where: {
-                $0.recoveryKey == service.recoveryKey && $0.device == service.device && $0.canConfigure
+                $0.matchesIPv4WriteIdentity(service)
             }) else { throw IPv4WriteError.unavailable }
             guard current.config == desired else { throw IPv4WriteError.changed }
             return false
@@ -252,7 +269,7 @@ final class IPv4Writer {
               SCNetworkServiceGetEnabled(target),
               let interface = SCNetworkServiceGetInterface(target),
               SCNetworkInterfaceGetBSDName(interface) as String? == service.device,
-              SCNetworkInterfaceGetInterfaceType(interface) == kSCNetworkInterfaceTypeEthernet,
+              SCNetworkInterfaceGetInterfaceType(interface) == (service.isWiFi ? kSCNetworkInterfaceTypeIEEE80211 : kSCNetworkInterfaceTypeEthernet),
               SCNetworkInterfaceGetHardwareAddressString(interface) as String? == service.hardwareAddress,
               let proto = SCNetworkServiceCopyProtocol(target, kSCNetworkProtocolTypeIPv4),
               SCNetworkProtocolGetEnabled(proto) else {
@@ -261,7 +278,7 @@ final class IPv4Writer {
         let actual = IPv4Configuration(values: SCNetworkProtocolGetConfiguration(proto) as? [String: Any] ?? [:])
         guard actual == service.config else { throw IPv4WriteError.changed }
 
-        try Self.protectDefault(DefaultExit.read(), device: service.device)
+        try Self.protectDefault(DefaultExit.read(), device: service.device, confirmedWiFi: service.isWiFi && confirmedWiFi)
         guard stage(desired, for: proto) else {
             throw IPv4WriteError.system("准备 IPv4 配置", SCError())
         }

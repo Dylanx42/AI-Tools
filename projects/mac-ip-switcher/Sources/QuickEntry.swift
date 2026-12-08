@@ -8,6 +8,7 @@ import Combine
     private let exit = label("尚未采样")
     private let tunnelRows = NSStackView()
     private let noTunnel = label("尚未采样", color: WorkbenchPalette.secondary)
+    private let wireTitle = label("有线网卡", color: WorkbenchPalette.secondary)
     private let wireName = label("未选择", color: WorkbenchPalette.secondary)
     private let wireIP = NSButton()
     private let noWireIP = label("暂无 IPv4", color: WorkbenchPalette.secondary)
@@ -53,6 +54,7 @@ import Combine
     private struct Configuration: Equatable {
         let serviceKey: String?
         let wireName: String
+        let isWiFi: Bool
         let runningIP: String?
         let configuredIP: String?
         let runtimeText: String?
@@ -120,7 +122,7 @@ import Combine
         stack.spacing = 9
         stack.edgeInsets = NSEdgeInsets(top: 12, left: inset, bottom: 12, right: inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view = WorkbenchSurface(fill: WorkbenchPalette.paper)
+        view = WorkbenchSurface(fill: WorkbenchPalette.paper, themedChrome: true, allowsDesktopBackdrop: true)
         view.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: view.topAnchor),
@@ -136,7 +138,7 @@ import Combine
         gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "设置")
         gear.isBordered = false
         gear.contentTintColor = WorkbenchPalette.secondary
-        gear.toolTip = "设置全局快捷键"
+        gear.toolTip = "设置主题和全局快捷键"
         gear.setAccessibilityLabel("设置")
         gear.widthAnchor.constraint(equalToConstant: 28).isActive = true
         addRow(NSStackView(views: [heading, NSView(), gear]))
@@ -159,7 +161,7 @@ import Combine
         addRow(card([
             networkRow("默认出口", value: exit),
             tunnelRow,
-            networkRow("有线网卡", value: wireName),
+            networkRow("有线网卡", value: wireName, label: wireTitle),
             wireRuntimeRow,
             wireConfiguredRow,
             wirePresetRow
@@ -247,10 +249,11 @@ import Combine
     func update(_ service: Service?, presets: [Preset], matchingPreset: String? = nil, unread: Bool, canRestore: Bool) {
         _ = view
         let display = Configuration(serviceKey: service?.recoveryKey, wireName: service.map { "\($0.device) · \($0.name)" } ?? "未选择",
-                                    runningIP: service?.runningIPv4?.address, configuredIP: service?.pendingStaticIPv4?.address,
+                                    isWiFi: service?.isWiFi == true, runningIP: service?.runningIPv4?.address, configuredIP: service?.pendingStaticIPv4?.address,
                                     runtimeText: service?.runtimeIPv4Text, presetName: matchingPreset, presets: Array(presets.prefix(2)),
                                     unread: unread, canRestore: canRestore)
         guard configuration != display else { return }
+        wireTitle.stringValue = display.isWiFi ? "无线网卡" : "有线网卡"
         if configuration?.wireName != display.wireName {
             wireName.stringValue = display.wireName
             wireName.toolTip = display.wireName
@@ -382,8 +385,8 @@ import Combine
         row.widthAnchor.constraint(equalToConstant: width - inset * 2).isActive = true
     }
 
-    private func networkRow(_ title: String, value: NSView) -> NSStackView {
-        let label = Self.label(title, color: WorkbenchPalette.secondary)
+    private func networkRow(_ title: String, value: NSView, label existingLabel: NSTextField? = nil) -> NSStackView {
+        let label = existingLabel ?? Self.label(title, color: WorkbenchPalette.secondary)
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         let row = NSStackView(views: [label, NSView(), value])
         row.spacing = 6

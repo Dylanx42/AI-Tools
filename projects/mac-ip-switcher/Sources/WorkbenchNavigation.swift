@@ -21,49 +21,108 @@ enum WorkbenchTab: Int, CaseIterable {
 }
 
 struct WorkbenchNavigation: View {
+    @ObservedObject private var theme = WorkbenchThemeSelection.shared
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject var selection: WorkbenchSelection
     let select: (Int) -> Void
+    let selectTheme: (WorkbenchTheme) -> Void
 
-    static let height: CGFloat = 47
+    static let height: CGFloat = 57
+
+    private var glass: Bool {
+        WorkbenchGlass.isEnabled(theme: theme.current, reduceTransparency: reduceTransparency)
+    }
 
     var body: some View {
-        HStack(spacing: 5) {
-            tab(.network, icon: "network")
-            WorkbenchPalette.line.frame(width: 1, height: 19).padding(.horizontal, 5)
-            ForEach(WorkbenchTab.diagnostics, id: \.self) { item in
-                tab(item)
+        WorkbenchGlass.controls(enabled: glass) {
+            HStack(spacing: 10) {
+                HStack(spacing: 5) {
+                    ForEach(WorkbenchTab.allCases, id: \.self) { item in
+                        tab(item)
+                    }
+                }
+                .padding(3)
+                .background {
+                    if !glass {
+                        Capsule().fill(WorkbenchPalette.surface)
+                            .overlay { Capsule().strokeBorder(WorkbenchPalette.line) }
+                    }
+                }
+
+                Spacer(minLength: 5)
+                themeMenu
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
         .frame(height: Self.height)
-        .background(WorkbenchPalette.canvas)
+        .background {
+            switch theme.current {
+            case .warmPaper:
+                WorkbenchPalette.canvas
+            case .liquidGlass:
+                if reduceTransparency { WorkbenchPalette.canvas }
+                else if glass { WorkbenchPalette.canvas.opacity(0.26) }
+                else {
+                    Rectangle().fill(.regularMaterial)
+                        .overlay { WorkbenchPalette.canvas.opacity(0.62) }
+                }
+            case .prism:
+                LinearGradient(colors: [WorkbenchPalette.selectionTint, WorkbenchPalette.surface, WorkbenchPalette.canvas],
+                               startPoint: .leading, endPoint: .trailing)
+            }
+        }
         .overlay(alignment: .bottom) { WorkbenchPalette.line.frame(height: 1).allowsHitTesting(false) }
     }
 
-    private func tab(_ item: WorkbenchTab, icon: String? = nil) -> some View {
+    private var themeMenu: some View {
+        Menu {
+            ForEach(WorkbenchTheme.allCases, id: \.self) { value in
+                Button { selectTheme(value) } label: {
+                    if theme.current == value { Label(value.title, systemImage: "checkmark") }
+                    else { Text(value.title) }
+                }
+            }
+        } label: {
+            Label("主题", systemImage: "paintpalette")
+                .font(.system(size: 12, weight: .semibold))
+                .fixedSize()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 4)
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .padding(.horizontal, 6)
+        .workbenchGlassControl(enabled: glass)
+        .accessibilityLabel("外观主题")
+    }
+
+    private func tab(_ item: WorkbenchTab) -> some View {
         let active = selection.index == item.rawValue
+        let icon = switch item {
+        case .network: "network"
+        case .pingTop: "waveform.path"
+        case .mtr: "point.topleft.down.to.point.bottomright.curvepath"
+        case .nmap: "rectangle.connected.to.line.below"
+        case .joint: "list.bullet.clipboard"
+        }
         return Button {
             select(item.rawValue)
         } label: {
-            HStack(spacing: 6) {
-                if let icon {
-                    Image(systemName: icon).accessibilityHidden(true)
+            Label(item.title, systemImage: icon)
+                .font(.system(size: 13, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? WorkbenchPalette.ink : WorkbenchPalette.muted)
+                .fixedSize()
+                .padding(.horizontal, 11)
+                .frame(height: 34)
+                .background {
+                    if active && !glass {
+                        Capsule().fill(WorkbenchPalette.selectionTint)
+                    }
                 }
-                Text(item.title).fixedSize()
-            }
-            .font(.system(size: 15, weight: .medium))
-            .foregroundStyle(active ? WorkbenchPalette.accent : WorkbenchPalette.muted)
-            .padding(.horizontal, 12)
-            .frame(height: 32)
-            .background {
-                if active {
-                    RoundedRectangle(cornerRadius: 7).fill(WorkbenchPalette.selectionTint)
-                }
-            }
-            .contentShape(Rectangle())
+                .contentShape(Capsule())
         }
         .buttonStyle(.plain)
+        .workbenchGlassControl(enabled: glass && active, tint: WorkbenchPalette.selectionTint.opacity(0.65))
         .help("\(item.title)　⌘\(item.rawValue + 1)")
         .accessibilityAddTraits(active ? .isSelected : [])
     }

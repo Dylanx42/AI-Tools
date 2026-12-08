@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 
 struct JointDiagnosisView: View {
+    @ObservedObject private var theme = WorkbenchThemeSelection.shared
     @ObservedObject var store: JointDiagnosisStore
     @ObservedObject var interfaceContext: DiagnosticInterfaceContext
     var onSendToPingTop: (String) -> Void = { _ in }
@@ -68,6 +69,7 @@ struct JointDiagnosisView: View {
             }
         }
         .diagnosisPage()
+        .environment(\.workbenchTheme, theme.current)
     }
 
     private func startDiagnosis() {
@@ -102,52 +104,70 @@ struct JointDiagnosisView: View {
     }
 
     private func evidence(_ snap: JointDiagnosisSnapshot) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if let conclusion = snap.conclusion {
-                    VStack(alignment: .leading, spacing: 7) {
-                        Text("综合结论").font(DiagnosticTypography.section).foregroundStyle(WorkbenchPalette.accent)
-                        Text(conclusion.overallSummary)
-                            .font(DiagnosticTypography.body.weight(.medium))
-                            .monospacedDigit()
-                        Text(ReportExporter.fixedDisclaimer)
-                            .font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
+        VStack(alignment: .leading, spacing: 10) {
+            if let conclusion = snap.conclusion {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Label("综合结论", systemImage: "checklist")
+                            .font(DiagnosticTypography.section)
+                        Spacer(minLength: 6)
+                        Text(snap.targetInput).font(DiagnosticTypography.monoDetail)
+                            .lineLimit(1).truncationMode(.middle)
                     }
-                    .textSelection(.enabled)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(WorkbenchPalette.selectionTint.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                    .foregroundStyle(WorkbenchPalette.accent)
+                    Text(conclusion.overallSummary)
+                        .font(DiagnosticTypography.body.weight(.medium))
+                        .monospacedDigit().lineLimit(3)
+                        .help(conclusion.overallSummary)
                 }
-                DisclosureGroup("本机网络与目标") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        let target = Text(snap.targetInput).font(DiagnosticTypography.mono)
-                        let ports = Text(snap.portSpec).font(DiagnosticTypography.mono)
-                        Text("目标 \(target) · 端口 \(ports)")
-                        if let ip = snap.resolvedIP, ip != snap.targetInput {
-                            Text("解析地址 \(Text(ip).font(DiagnosticTypography.mono))")
-                        }
-                        Text(snap.localContext.summaryLine).font(DiagnosticTypography.monoDetail)
+                .textSelection(.enabled)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(WorkbenchPalette.selectionTint, in: RoundedRectangle(cornerRadius: 10))
+            }
+            ScrollView {
+                evidenceDetails(snap)
+            }
+        }
+    }
+
+    private func evidenceDetails(_ snap: JointDiagnosisSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("采集证据", systemImage: "doc.text.magnifyingglass")
+                .font(DiagnosticTypography.section).accessibilityAddTraits(.isHeader)
+            if snap.conclusion != nil {
+                Text(ReportExporter.fixedDisclaimer)
+                    .font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
+            }
+            DisclosureGroup("本机网络与目标") {
+                VStack(alignment: .leading, spacing: 6) {
+                    let target = Text(snap.targetInput).font(DiagnosticTypography.mono)
+                    let ports = Text(snap.portSpec).font(DiagnosticTypography.mono)
+                    Text("目标 \(target) · 端口 \(ports)")
+                    if let ip = snap.resolvedIP, ip != snap.targetInput {
+                        Text("解析地址 \(Text(ip).font(DiagnosticTypography.mono))")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .textSelection(.enabled)
-                    .padding(.top, 6)
+                    Text(snap.localContext.summaryLine).font(DiagnosticTypography.monoDetail)
                 }
-                .foregroundStyle(WorkbenchPalette.muted)
-                pingCard(snap)
-                pathCard(snap)
-                portsCard(snap)
-                if let conclusion = snap.conclusion, !conclusion.falsePositiveChecks.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("误判核对").font(DiagnosticTypography.section)
-                        ForEach(conclusion.falsePositiveChecks, id: \.self) { check in
-                            Text(check).foregroundStyle(WorkbenchPalette.muted)
-                        }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .textSelection(.enabled)
+                .padding(.top, 6)
+            }
+            .foregroundStyle(WorkbenchPalette.muted)
+            DisclosureGroup("01  连通性与抖动") { pingCard(snap).padding(.top, 6) }
+            DisclosureGroup("02  IP 路径") { pathCard(snap).padding(.top, 6) }
+            DisclosureGroup("03  端口证据") { portsCard(snap).padding(.top, 6) }
+            if let conclusion = snap.conclusion, !conclusion.falsePositiveChecks.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("误判核对").font(DiagnosticTypography.section)
+                    ForEach(conclusion.falsePositiveChecks, id: \.self) { check in
+                        Text(check).foregroundStyle(WorkbenchPalette.muted)
                     }
-                    .textSelection(.enabled)
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .diagnosisPanel()
                 }
+                .textSelection(.enabled)
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .diagnosisPanel()
             }
         }
     }

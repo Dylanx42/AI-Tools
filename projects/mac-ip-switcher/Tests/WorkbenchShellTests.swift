@@ -63,7 +63,7 @@ private func verifyQuickEntry() {
                                         "总数 6", "正常 2", "未测 1　暂停 1", "监控中"]))
     precondition(visibleViews().compactMap { $0 as? NSButton }.filter { $0.identifier?.rawValue.hasPrefix("utun") == true }.count == 1)
     precondition(button("恢复上次配置…") != nil && button("粘贴到批量 Ping") != nil)
-    precondition(visibleViews().compactMap { $0 as? NSButton }.contains { $0.toolTip == "设置全局快捷键" })
+    precondition(visibleViews().compactMap { $0 as? NSButton }.contains { $0.toolTip == "设置主题和全局快捷键" })
     precondition(WorkbenchTab.diagnostics.allSatisfy { button($0.title) != nil })
     precondition(button("路径追踪　追踪中") == nil)
     let preset = quick.shortcuts[0]
