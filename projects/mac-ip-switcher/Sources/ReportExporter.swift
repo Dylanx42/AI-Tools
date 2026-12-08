@@ -5,6 +5,18 @@ enum DiagnosticModuleType: String, Codable, Sendable {
     case mtr = "MTR 路径诊断"
     case nmap = "Nmap 端口核验"
     case jointDiagnosis = "一键联合诊断"
+
+    // JSON 保留现有枚举值，面向读者的报告跟随工作台命名。
+    var reportTitle: String {
+        let tab: WorkbenchTab
+        switch self {
+        case .pingTop: tab = .pingTop
+        case .mtr: tab = .mtr
+        case .nmap: tab = .nmap
+        case .jointDiagnosis: tab = .joint
+        }
+        return tab.title + (tab == .pingTop ? " 报告" : "报告")
+    }
 }
 
 struct DiagnosticReportRow: Codable, Equatable, Sendable {
@@ -31,14 +43,15 @@ enum ReportExporter {
     @MainActor
     static func payload(from store: PingTopStore, context: LocalNetworkContext = .capture()) -> DiagnosticReportPayload {
         let headers = ["目标", "解析IP", "状态", "发送", "接收", "丢包率(%)", "最近(ms)", "最小(ms)", "平均(ms)", "最大(ms)", "抖动(ms)"]
-        let rows = store.filteredAndSortedItems.map { item in
+        let items = store.filteredAndSortedItems
+        let rows = items.map { item in
             DiagnosticReportRow(cells: [
                 "目标": item.targetInput,
                 "解析IP": item.resolvedIP ?? "—",
-                "状态": item.state.label,
+                "状态": item.state.probeErrorDetail ?? item.state.label,
                 "发送": "\(item.stats.sent)",
                 "接收": "\(item.stats.received)",
-                "丢包率(%)": formatDouble(item.stats.lossPercent, decimals: 1),
+                "丢包率(%)": formatOptional(item.stats.sent > 0 ? item.stats.lossPercent : nil, decimals: 1),
                 "最近(ms)": formatOptional(item.stats.lastMs),
                 "最小(ms)": formatOptional(item.stats.minMs),
                 "平均(ms)": formatOptional(item.stats.avgMs),
@@ -47,22 +60,49 @@ enum ReportExporter {
             ])
         }
 
-        let ifaceFlag = store.selectedInterface.map { " -I \($0)" } ?? ""
-        let targetList = store.items.prefix(5).map(\.targetInput).joined(separator: " ")
-        let suffix = store.items.count > 5 ? " ...(共\(store.items.count)个)" : ""
-        let cmd = targetList.isEmpty ? "fping -l -p \(Int(store.probeInterval * 1000))\(ifaceFlag)" : "fping -l -p \(Int(store.probeInterval * 1000))\(ifaceFlag) -- \(targetList)\(suffix)"
-
-        let conclusions = [
-            "监控目标共 \(store.totalCount) 台：正常 \(store.aliveCount) 台、异常 \(store.abnormalCount) 台、暂停 \(store.pausedCount) 台。",
-            String(format: "总发包 %d 次，综合丢包率 %.1f%%。", store.totalSent, store.overallLossPercent)
+        let sent = items.reduce(0) { $0 + $1.stats.sent }
+        let received = items.reduce(0) { $0 + $1.stats.received }
+        let alive = items.filter { $0.state == .alive }.count
+        let abnormal = items.filter { $0.state.isAbnormal }.count
+        let paused = items.filter { $0.state == .paused }.count
+        let pending = items.count - alive - abnormal - paused
+        var conclusions = [
+            "当前筛选结果共 \(items.count) 台，正常 \(alive) 台、异常 \(abnormal) 台、暂停 \(paused) 台、等待 \(pending) 台。"
         ]
+        if sent > 0 {
+            let loss = Double(sent - received) * 100.0 / Double(sent)
+            conclusions.append(String(format: "共发送 %d 次，收到 %d 次应答，综合丢包率 %.1f%%。", sent, received, loss))
+        } else {
+            conclusions.append("当前筛选结果暂无探测样本。")
+        }
+
+        let commands: [String]
+        if !items.isEmpty, store.probeInterval.isFinite, store.probeInterval > 0,
+           let period = Int(exactly: (store.probeInterval * 1000).rounded(.towardZero)), period > 0,
+           let ifaceFlag = validatedFpingInterfaceFlag(store.selectedInterface) {
+            let targets = items.map { $0.resolvedIP ?? $0.targetInput }
+            let command = "fping -4 -l -p \(period)\(ifaceFlag) --"
+            let argumentBytes = targets.reduce(command.utf8.count + 1) { bytes, target in
+                bytes + target.utf8.count + 1 + MemoryLayout<UnsafePointer<CChar>>.stride
+            }
+            // Leave room for the shell environment and use one fping process at any target count.
+            if argumentBytes <= 64 * 1024 {
+                commands = ["\(command) \(targets.joined(separator: " "))"]
+            } else {
+                // fping reads stdin without positional targets. The delimiter cannot be a validated target.
+                commands = ["\(command) <<'PINGTOP_TARGETS'\n\(targets.joined(separator: "\n"))\nPINGTOP_TARGETS"]
+            }
+            conclusions.append("复核命令按导出时的接口和间隔设置运行，目标覆盖当前筛选结果，包含列表中的暂停项。")
+        } else {
+            commands = []
+        }
 
         return DiagnosticReportPayload(
             generatedAt: Date(),
             localContext: context,
             module: .pingTop,
-            sampleCount: store.totalSent,
-            equivalentCommands: [cmd],
+            sampleCount: sent,
+            equivalentCommands: commands,
             headers: headers,
             rows: rows,
             conclusions: conclusions,
@@ -71,36 +111,46 @@ enum ReportExporter {
     }
 
     @MainActor
-    static func payload(from store: MTRStore, context: LocalNetworkContext = .capture()) -> DiagnosticReportPayload {
+    static func payload(from store: MTRStore, context: LocalNetworkContext? = nil) -> DiagnosticReportPayload {
+        let localContext = store.samplingContext ?? context ?? .capture()
         let headers = ["跳数", "IP", "主机名", "发送", "丢包率(%)", "最近(ms)", "最小(ms)", "平均(ms)", "最大(ms)", "抖动(ms)"]
         let rows = store.hops.map { hop in
             DiagnosticReportRow(cells: [
                 "跳数": "\(hop.hop)",
                 "IP": hop.ip ?? "*",
                 "主机名": hop.hostname ?? "—",
-                "发送": "\(hop.stats.sent)",
-                "丢包率(%)": formatDouble(hop.stats.lossPercent, decimals: 1),
-                "最近(ms)": formatOptional(hop.stats.lastMs),
-                "最小(ms)": formatOptional(hop.stats.minMs),
-                "平均(ms)": formatOptional(hop.stats.avgMs),
-                "最大(ms)": formatOptional(hop.stats.maxMs),
-                "抖动(ms)": formatOptional(hop.stats.stdDevMs)
+                "发送": "\(hop.sampledLossPercent == nil ? 0 : hop.stats.sent)",
+                "丢包率(%)": formatOptional(hop.sampledLossPercent, decimals: 1),
+                "最近(ms)": formatOptional(hop.sampledLossPercent == nil ? nil : hop.lastMs),
+                "最小(ms)": formatOptional(hop.sampledLossPercent == nil ? nil : hop.minMs),
+                "平均(ms)": formatOptional(hop.sampledLossPercent == nil ? nil : hop.avgMs),
+                "最大(ms)": formatOptional(hop.sampledLossPercent == nil ? nil : hop.maxMs),
+                "抖动(ms)": formatOptional(hop.sampledLossPercent == nil ? nil : hop.stdDevMs)
             ])
         }
 
-        var conclusions: [String] = ["引擎模式：\(store.activeEngineMode.rawValue)"]
+        let mode = store.samplingEngineMode ?? store.activeEngineMode
+        var conclusions = ["引擎模式为\(mode.rawValue)。"]
         if let diag = store.diagnosis {
-            conclusions.append("\(diag.title)：\(diag.detail)")
+            conclusions.append("\(diag.title)。\(diag.detail)")
         } else {
             conclusions.append("尚无完整诊断结论。")
+        }
+        if store.samplingCommand != nil {
+            conclusions.append(localContext.diagnosticRouteScope(interface: store.samplingInterface))
+            if mode == .nativeTwoPhase {
+                conclusions.append("复核命令仅覆盖逐跳发现。随后由内置 ICMP 对有地址的跳点采样。星号处无可归属的采样，样本数按各跳已发送探测累计。")
+            } else {
+                conclusions.append("样本数仅统计可归属到已识别跳点的 mtr 探测，星号处的工具计数未计入。")
+            }
         }
 
         return DiagnosticReportPayload(
             generatedAt: Date(),
-            localContext: context,
+            localContext: localContext,
             module: .mtr,
-            sampleCount: store.currentRound,
-            equivalentCommands: [store.equivalentCommandPreview],
+            sampleCount: store.hops.reduce(0) { $0 + ($1.sampledLossPercent == nil ? 0 : $1.stats.sent) },
+            equivalentCommands: store.samplingCommand.map { [$0] } ?? [],
             headers: headers,
             rows: rows,
             conclusions: conclusions,
@@ -180,7 +230,7 @@ enum ReportExporter {
                 equivalentCommands: [],
                 headers: ["维度", "结果"],
                 rows: [],
-                conclusions: ["尚未运行联合诊断。"],
+                conclusions: ["尚未运行综合诊断。"],
                 disclaimer: fixedDisclaimer
             )
         }
@@ -191,51 +241,84 @@ enum ReportExporter {
         let headers = ["阶段", "对象", "指标/状态", "详情"]
         var rows: [DiagnosticReportRow] = []
 
+        let target = snap.resolvedIP ?? snap.pingSummary?.targetIP ?? snap.targetInput
         if let ping = snap.pingSummary {
+            let status = ping.sampledLossPercent.map {
+                String(format: "%d/%d 次应答 · 丢包 %.1f%%", ping.received, ping.sent, $0)
+            } ?? "无有效样本"
             rows.append(DiagnosticReportRow(cells: [
-                "阶段": "1. 存活与稳定性",
+                "阶段": "1. 目标 ICMP",
                 "对象": ping.targetIP,
-                "指标/状态": String(format: "%d/%d · 丢包 %.1f%%", ping.received, ping.sent, ping.lossPercent),
-                "详情": String(format: "最小/平均/最大 %.2f/%.2f/%.2f ms · 抖动 %.2f ms", ping.minMs ?? 0, ping.avgMs ?? 0, ping.maxMs ?? 0, ping.stdDevMs ?? 0)
+                "指标/状态": status,
+                "详情": "最小/平均/最大 \(formatOptional(ping.minMs))/\(formatOptional(ping.avgMs))/\(formatOptional(ping.maxMs)) ms · 抖动 \(formatOptional(ping.stdDevMs)) ms"
+            ]))
+        } else {
+            rows.append(DiagnosticReportRow(cells: [
+                "阶段": "1. 目标 ICMP",
+                "对象": target,
+                "指标/状态": "未取得采样结果",
+                "详情": "—"
             ]))
         }
 
+        if snap.mtrHops.isEmpty {
+            rows.append(DiagnosticReportRow(cells: [
+                "阶段": "2. 路径采样",
+                "对象": target,
+                "指标/状态": snap.mtrDiagnosis?.title ?? "未取得路径结果",
+                "详情": snap.mtrDiagnosis?.detail ?? "—"
+            ]))
+        }
         for hop in snap.mtrHops {
+            let loss = hop.sampledLossPercent
+            let status = loss.map { String(format: "%d/%d 次应答 · 丢包 %.1f%%", hop.stats.received, hop.stats.sent, $0) }
+                ?? (hop.ip == nil ? "跳点地址未知 · 未逐跳采样" : "无有效样本")
             rows.append(DiagnosticReportRow(cells: [
                 "阶段": "2. 路径第 \(hop.hop) 跳",
                 "对象": hop.ip ?? "*",
-                "指标/状态": String(format: "丢包 %.1f%%", hop.stats.lossPercent),
-                "详情": String(format: "平均 %@ ms · 抖动 %@ ms", formatOptional(hop.stats.avgMs), formatOptional(hop.stats.stdDevMs))
+                "指标/状态": status,
+                "详情": loss == nil ? "—" : "平均 \(formatOptional(hop.avgMs)) ms · 抖动 \(formatOptional(hop.stdDevMs)) ms"
             ]))
         }
 
-        if let nmap = snap.nmapResult {
-            for host in nmap.hosts {
-                for port in host.ports {
-                    rows.append(DiagnosticReportRow(cells: [
-                        "阶段": "3. 端口核验",
-                        "对象": "\(host.address):\(port.port)/\(port.protocolName)",
-                        "指标/状态": "\(port.state.badgeText) (\(port.state.rawValue))",
-                        "详情": [port.serviceName, port.reason].filter { !$0.isEmpty }.joined(separator: " · ")
-                    ]))
-                }
-            }
+        let targetHosts = snap.nmapResult?.hosts.filter { $0.address == target } ?? []
+        let ports = targetHosts.flatMap(\.ports)
+        for port in ports {
+            rows.append(DiagnosticReportRow(cells: [
+                "阶段": "3. 端口核验",
+                "对象": "\(target):\(port.port)/\(port.protocolName)",
+                "指标/状态": "\(port.state.badgeText) (\(port.state.rawValue))",
+                "详情": [port.serviceName, port.reason].filter { !$0.isEmpty }.joined(separator: " · ")
+            ]))
+        }
+        if ports.isEmpty {
+            let reasons = targetHosts.map(\.statusReason).filter { !$0.isEmpty }
+            rows.append(DiagnosticReportRow(cells: [
+                "阶段": "3. 端口核验",
+                "对象": target,
+                "指标/状态": "未采集到目标端口状态",
+                "详情": reasons.isEmpty ? "—" : reasons.joined(separator: " · ")
+            ]))
         }
 
-        var conclusions: [String] = []
+        let pingSampleCount = snap.pingSummary?.sent ?? 0
+        let pathSampleCount = snap.mtrHops.reduce(0) { $0 + ($1.sampledLossPercent == nil ? 0 : $1.stats.sent) }
+        var conclusions = [snap.localContext.diagnosticRouteScope(interface: snap.interface)]
         if let conclusion = snap.conclusion {
-            conclusions.append("第一层（活不活 & 稳不稳）：\(conclusion.reachabilityLayer)")
-            conclusions.append("第二层（哪里坏）：\(conclusion.pathLayer)")
-            conclusions.append("第三层（开什么）：\(conclusion.serviceLayer)")
-            conclusions.append("第四层（综合结论）：\(conclusion.overallSummary)")
-            conclusions.append(contentsOf: conclusion.falsePositiveChecks)
+            conclusions.append("目标 ICMP · \(conclusion.reachabilityLayer)")
+            conclusions.append("逐跳路径 · \(conclusion.pathLayer)")
+            conclusions.append("端口核验 · \(conclusion.serviceLayer)")
+            conclusions.append("综合判断 · \(conclusion.overallSummary)")
         } else {
-            conclusions.append("联合诊断尚未全部完成。")
+            conclusions.append("尚未生成综合结论。")
+        }
+        conclusions.append("样本数含目标 ICMP 发送 \(pingSampleCount) 次、逐跳 ICMP 发送 \(pathSampleCount) 次、目标端口状态 \(ports.count) 条。")
+        conclusions.append("路径复核命令仅覆盖逐跳发现。内置 ICMP 采样仅覆盖有地址的跳点。端口请求范围为 \(snap.portSpec)。")
+        if let scan = snap.nmapResult {
+            conclusions.append("端口采集引擎为\(scan.engineLabel)。")
         }
 
-        let sampleTotal = (snap.pingSummary?.sent ?? 0)
-            + snap.mtrHops.reduce(0) { $0 + $1.stats.sent }
-            + (snap.nmapResult?.hosts.reduce(0) { $0 + $1.ports.count } ?? 0)
+        let sampleTotal = pingSampleCount + pathSampleCount + ports.count
 
         return DiagnosticReportPayload(
             generatedAt: snap.timestamp,
@@ -258,7 +341,7 @@ enum ReportExporter {
         let timestampText = formatter.string(from: payload.generatedAt)
 
         var lines: [String] = []
-        lines.append("# \(payload.module.rawValue) 诊断报告")
+        lines.append("# \(payload.module.reportTitle)")
         lines.append("")
         lines.append("- 生成时间：\(timestampText)")
         lines.append("- 本机网络上下文：\(payload.localContext.summaryLine)")
@@ -330,6 +413,14 @@ enum ReportExporter {
         guard needsQuotes else { return value }
         let doubled = value.replacingOccurrences(of: "\"", with: "\"\"")
         return "\"\(doubled)\""
+    }
+
+    private static func validatedFpingInterfaceFlag(_ name: String?) -> String? {
+        do {
+            return try TargetValidator.validateInterface(name).map { " -I \($0)" } ?? ""
+        } catch {
+            return nil
+        }
     }
 
     private static func escapeMarkdownCell(_ value: String) -> String {

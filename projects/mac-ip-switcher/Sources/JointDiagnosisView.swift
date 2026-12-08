@@ -1,12 +1,6 @@
 import Foundation
 import SwiftUI
 
-@MainActor
-private final class JointUIState: ObservableObject {
-    @Published var exportErrorMessage: String?
-    @Published var copiedCommands = false
-}
-
 struct JointDiagnosisView: View {
     @ObservedObject var store: JointDiagnosisStore
     @ObservedObject var interfaceContext: DiagnosticInterfaceContext
@@ -14,557 +8,314 @@ struct JointDiagnosisView: View {
     var onSendToMTR: (String) -> Void = { _ in }
     var onSendToNmap: (String) -> Void = { _ in }
 
-    @StateObject private var ui = JointUIState()
+    @StateObject private var ui = DiagnosisPageState()
+
+    private enum PathColumn {
+        static let hop: CGFloat = 32
+        static let loss: CGFloat = 65
+        static let delay: CGFloat = 108
+        static let spacing: CGFloat = 10
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            controlsCard
-            progressStrip
-            if let err = ui.exportErrorMessage ?? store.errorMessage {
-                errorBanner(err)
-            }
-            contentScroll
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    // MARK: - Controls Card
-
-    private var controlsCard: some View {
-        DiagnosticCard {
-            VStack(spacing: 8) {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        targetField
-                        portsField
-                        InterfacePickerControl(
-                            selectedInterface: $store.selectedInterface,
-                            interfaceContext: interfaceContext,
-                            disabled: store.isRunning
-                        )
-                    }
-                    VStack(spacing: 6) {
-                        HStack(spacing: 8) {
-                            targetField
-                            portsField
-                        }
-                        HStack {
-                            InterfacePickerControl(
-                                selectedInterface: $store.selectedInterface,
-                                interfaceContext: interfaceContext,
-                                disabled: store.isRunning
-                            )
-                            Spacer(minLength: 0)
-                        }
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                DiagnosticPageTitle(tab: .joint)
+                Spacer(minLength: 4)
+                DiagnosisOptions(selectedInterface: $store.selectedInterface, interfaceContext: interfaceContext,
+                                 running: store.isRunning) { EmptyView() }
+                Menu("发送到") {
+                    if let target = store.snapshot?.targetInput {
+                        Button(WorkbenchTab.pingTop.title) { onSendToPingTop(target) }
+                        Button(WorkbenchTab.mtr.title) { onSendToMTR(target) }
+                        Button(WorkbenchTab.nmap.title) { onSendToNmap(target) }
                     }
                 }
-
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        actionButtons
-                        Spacer(minLength: 4)
-                        exportButtons
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            actionButtons
-                            Spacer(minLength: 0)
-                        }
-                        HStack {
-                            exportButtons
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(store.snapshot == nil)
+                DiagnosisReportTools(filename: "joint-diagnosis-report",
+                                     payload: { ReportExporter.payload(from: store) },
+                                     command: { store.snapshot?.equivalentCommands.joined(separator: "\n") ?? "" },
+                                     error: $ui.exportError)
             }
-        }
-    }
-
-    private var targetField: some View {
-        HStack(spacing: 6) {
-            Text("目标")
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: true, vertical: false)
-            TextField("单一 IPv4 或域名（如 10.20.88.10）", text: $store.targetInput)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .frame(minWidth: 150)
-                .onSubmit {
-                    if !store.isRunning {
-                        store.startDiagnosis()
-                    }
-                }
-        }
-    }
-
-    private var portsField: some View {
-        HStack(spacing: 6) {
-            Text("关键端口")
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: true, vertical: false)
-            TextField("22,443,10050", text: $store.portSpec)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .frame(minWidth: 115, maxWidth: 195)
-                .disabled(store.isRunning)
-        }
-    }
-
-    private var actionButtons: some View {
-        HStack(spacing: 6) {
-            Button {
-                store.startDiagnosis()
-            } label: {
-                HStack(spacing: 5) {
-                    if store.isRunning {
-                        ProgressView()
-                            .controlSize(.mini)
-                    }
-                    Text(store.isRunning ? "取证中…" : "一键联合取证")
-                }
+            HStack(spacing: 10) {
+                DiagnosisField(label: "目标", prompt: "单一 IPv4 或域名", text: $store.targetInput)
+                    .onSubmit(startDiagnosis)
+                    .disabled(store.isRunning)
+                DiagnosisField(label: "关键端口", prompt: "22,443,10050", text: $store.portSpec)
+                    .frame(maxWidth: 300)
+                    .disabled(store.isRunning)
+                DiagnosisAction(title: "开始诊断", running: store.isRunning, target: store.targetInput,
+                                start: startDiagnosis, stop: { store.stopDiagnosis() })
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(store.isRunning || store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            Button("停止") {
-                store.stopDiagnosis()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(!store.isRunning)
-        }
-    }
-
-    private var exportButtons: some View {
-        DiagnosticExportButtons(baseFilename: "joint-diagnosis-report") {
-            ReportExporter.payload(from: store)
-        } onError: { msg in
-            ui.exportErrorMessage = msg
-        }
-    }
-
-    // MARK: - 4-Step Progress Bar
-
-    private var progressStrip: some View {
-        ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                stepBadge(number: "1", title: "活不活 / 稳不稳", status: store.step1PingStatus)
-                stepBadge(number: "2", title: "哪里坏", status: store.step2PathStatus)
-                stepBadge(number: "3", title: "开什么", status: store.step3PortStatus)
-                stepBadge(number: "4", title: "综合结论", status: store.step4ConclusionStatus)
+                step("连通性", store.step1PingStatus)
+                WorkbenchPalette.line.frame(height: 1)
+                step("路径", store.step2PathStatus)
+                WorkbenchPalette.line.frame(height: 1)
+                step("端口", store.step3PortStatus)
+                WorkbenchPalette.line.frame(height: 1)
+                step("综合结论", store.step4ConclusionStatus)
             }
-            VStack(spacing: 6) {
-                HStack(spacing: 8) {
-                    stepBadge(number: "1", title: "活不活 / 稳不稳", status: store.step1PingStatus)
-                    stepBadge(number: "2", title: "哪里坏", status: store.step2PathStatus)
-                }
-                HStack(spacing: 8) {
-                    stepBadge(number: "3", title: "开什么", status: store.step3PortStatus)
-                    stepBadge(number: "4", title: "综合结论", status: store.step4ConclusionStatus)
-                }
-            }
-        }
-    }
-
-    private func stepBadge(number: String, title: String, status: JointStepStatus) -> some View {
-        let tint = statusColor(status)
-        return HStack(spacing: 6) {
-            if status == .running {
-                ProgressView()
-                    .controlSize(.mini)
-                    .frame(width: 14, height: 14)
+            DiagnosisError(exportError: $ui.exportError, storeError: $store.errorMessage)
+            if let snapshot = store.snapshot {
+                evidence(snapshot)
             } else {
-                Image(systemName: statusIcon(status))
-                    .font(.caption)
-                    .foregroundColor(tint)
+                DiagnosisPlaceholder(icon: "waveform.path.ecg",
+                                     title: store.isRunning ? "正在诊断…" : "等待诊断",
+                                     detail: "结合 10 次 ICMP 往返、逐跳路径和关键端口状态，判断目标可达性。")
             }
-            Text("\(number). \(title)")
-                .font(.caption.weight(.medium))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            Spacer(minLength: 2)
-            Text(status.rawValue)
-                .font(.caption2.weight(.semibold))
-                .foregroundColor(tint)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 7)
-                .fill(status == .pending ? Color(nsColor: .controlBackgroundColor) : tint.opacity(0.11))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 7)
-                .strokeBorder((status == .pending ? Color(nsColor: .separatorColor) : tint).opacity(0.45), lineWidth: 0.75)
-        )
+        .diagnosisPage()
     }
 
-    private func statusColor(_ status: JointStepStatus) -> Color {
+    private func startDiagnosis() {
+        guard !store.isRunning,
+              !store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        store.startDiagnosis()
+    }
+
+    private func step(_ title: String, _ status: JointStepStatus) -> some View {
+        HStack(spacing: 5) {
+            if status == .running {
+                ProgressView().controlSize(.small).frame(width: 16, height: 16)
+            } else {
+                let (icon, color) = statusPresentation(status)
+                Image(systemName: icon).foregroundStyle(color).accessibilityHidden(true)
+            }
+            Text(title).font(DiagnosticTypography.label)
+            Text(status.rawValue).font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .combine)
+    }
+
+    private func statusPresentation(_ status: JointStepStatus) -> (String, Color) {
         switch status {
-        case .pending: return .secondary
-        case .running: return .blue
-        case .completed: return .green
-        case .failed: return .red
-        case .cancelled: return .orange
+        case .pending: return ("circle", WorkbenchPalette.muted)
+        case .running: return ("arrow.triangle.2.circlepath", WorkbenchPalette.accent)
+        case .completed: return ("checkmark.circle.fill", .green)
+        case .failed: return ("xmark.circle.fill", .red)
+        case .cancelled: return ("slash.circle.fill", .orange)
         }
     }
 
-    private func statusIcon(_ status: JointStepStatus) -> String {
-        switch status {
-        case .pending: return "circle"
-        case .running: return "arrow.triangle.2.circlepath"
-        case .completed: return "checkmark.circle.fill"
-        case .failed: return "xmark.circle.fill"
-        case .cancelled: return "slash.circle.fill"
-        }
-    }
-
-    private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "xmark.octagon.fill")
-                .foregroundColor(.red)
-            Text(message)
-                .font(.caption)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("关闭") {
-                ui.exportErrorMessage = nil
-                store.errorMessage = nil
-            }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.red.opacity(0.12)))
-    }
-
-    // MARK: - Evidence Content
-
-    @ViewBuilder
-    private var contentScroll: some View {
-        if let snap = store.snapshot {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    contextAndCommandsCard(snap)
-                    layer1PingCard(snap)
-                    layer2PathCard(snap)
-                    layer3PortsCard(snap)
-                    layer4ConclusionCard(snap)
-                    crossTabFooter(snap)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            DiagnosticCard {
-                VStack(spacing: 8) {
-                    Text("四步自动化联合取证")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundColor(.secondary)
-                    Text("依次采集：1) 10 次 ICMP 往返与抖动 → 2) Traceroute + 逐跳 ICMP 采样（自动识别控制面限速）→ 3) 关键业务端口开放/关闭/过滤状态 → 4) 综合结论与误判排查。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: 520)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-    }
-
-    private func contextAndCommandsCard(_ snap: JointDiagnosisSnapshot) -> some View {
-        DiagnosticCard {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Label("本机网络上下文与等效复核命令", systemImage: "network")
-                        .font(.caption.weight(.semibold))
-                    Spacer()
-                    Text("目标：\(snap.targetInput) (\(snap.resolvedIP ?? "—")) · 端口：\(snap.portSpec)")
-                        .font(.system(.caption2, design: .monospaced))
-                        .foregroundColor(.secondary)
-                }
-
-                Text(snap.localContext.summaryLine)
-                    .font(.caption)
-                    .foregroundColor(.primary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                if !snap.equivalentCommands.isEmpty {
-                    HStack(alignment: .top, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            ForEach(snap.equivalentCommands, id: \.self) { cmd in
-                                Text(cmd)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                        Button {
-                            let all = snap.equivalentCommands.joined(separator: "\n")
-                            if DiagnosticExporterUI.copyText(all) {
-                                ui.copiedCommands = true
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-                                    ui.copiedCommands = false
-                                }
-                            }
-                        } label: {
-                            Label(ui.copiedCommands ? "已复制" : "复制命令", systemImage: ui.copiedCommands ? "checkmark" : "doc.on.doc")
-                                .font(.caption2)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .padding(7)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor)))
-                }
-            }
-        }
-    }
-
-    private func layer1PingCard(_ snap: JointDiagnosisSnapshot) -> some View {
-        DiagnosticCard {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("证据层 1 · 活不活 & 稳不稳（ICMP 探测）")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    if let ping = snap.pingSummary {
-                        DiagnosticPill(
-                            text: "\(ping.received)/\(ping.sent) 响应 · 丢包 \(String(format: "%.1f%%", ping.lossPercent))",
-                            tint: ping.received == 0 ? .red : (ping.lossPercent > 0 ? .orange : .green)
-                        )
-                        .monospacedDigit()
-                    }
-                }
-
-                if let ping = snap.pingSummary {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 6)], spacing: 4) {
-                        metricPair("最小 RTT", ping.minMs.map { String(format: "%.2f ms", $0) } ?? "—")
-                        metricPair("平均 RTT", ping.avgMs.map { String(format: "%.2f ms", $0) } ?? "—")
-                        metricPair("最大 RTT", ping.maxMs.map { String(format: "%.2f ms", $0) } ?? "—")
-                        metricPair("抖动 StdDev", ping.stdDevMs.map { String(format: "%.2f ms", $0) } ?? "—")
-                    }
-                    if let conclusion = snap.conclusion {
-                        Text(conclusion.reachabilityLayer)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                } else {
-                    Text("等待第 1 步 ICMP 探测结果…")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-        }
-    }
-
-    private func layer2PathCard(_ snap: JointDiagnosisSnapshot) -> some View {
-        DiagnosticCard {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("证据层 2 · 哪里坏（MTR 路径定位）")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    if let diag = snap.mtrDiagnosis {
-                        DiagnosticPill(text: diag.severity.label, tint: mtrSeverityColor(diag.severity), showDot: true)
-                    }
-                }
-
-                if let diag = snap.mtrDiagnosis {
-                    Text(diag.title)
-                        .font(.caption.weight(.semibold))
-                    Text(diag.detail)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                if !snap.mtrHops.isEmpty {
-                    Divider()
-                    ForEach(snap.mtrHops) { hop in
-                        HStack(spacing: 6) {
-                            Text("#\(hop.hop)")
-                                .font(.system(.caption2, design: .monospaced).monospacedDigit())
-                                .foregroundColor(.secondary)
-                                .frame(width: 28, alignment: .leading)
-                            Text(hop.ip ?? "*")
-                                .font(.system(.caption2, design: .monospaced))
-                                .frame(minWidth: 100, maxWidth: .infinity, alignment: .leading)
-                            Text(String(format: "丢包 %.1f%%", hop.stats.lossPercent))
-                                .font(.system(.caption2, design: .monospaced).monospacedDigit())
-                                .foregroundColor(hop.stats.lossPercent >= 10 ? .red : (hop.stats.lossPercent > 0 ? .orange : .secondary))
-                                .frame(width: 78, alignment: .trailing)
-                            Text(hop.stats.avgMs.map { String(format: "均 %.1f ms", $0) } ?? "—")
-                                .font(.system(.caption2, design: .monospaced).monospacedDigit())
-                                .frame(width: 74, alignment: .trailing)
-                        }
-                    }
-                } else {
-                    Text("等待第 2 步逐跳路径诊断…")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-        }
-    }
-
-    private func layer3PortsCard(_ snap: JointDiagnosisSnapshot) -> some View {
-        DiagnosticCard {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("证据层 3 · 开什么（端口与服务核验）")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    if let nmap = snap.nmapResult {
-                        DiagnosticPill(text: nmap.engineLabel, tint: nmap.usedFallback ? .orange : .blue)
-                    }
-                }
-
-                if let nmap = snap.nmapResult {
-                    let ports = nmap.hosts.first?.ports ?? []
-                    if ports.isEmpty {
-                        Text(nmap.summary)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    } else {
-                        ForEach(ports) { port in
-                            HStack(spacing: 8) {
-                                Text("\(String(port.port))/\(port.protocolName)")
-                                    .font(.system(.caption, design: .monospaced).weight(.semibold).monospacedDigit())
-                                    .frame(width: 68, alignment: .leading)
-                                DiagnosticPill(
-                                    text: "\(port.state.badgeText) (\(port.state.rawValue))",
-                                    tint: port.state == .open ? .green : (port.state == .closed ? .secondary : .orange),
-                                    showDot: true
-                                )
-                                let svc = [port.serviceName, port.product, port.version].filter { !$0.isEmpty }.joined(separator: " ")
-                                Text(svc.isEmpty ? "—" : svc)
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundColor(.secondary)
-                                Spacer()
-                                Text(port.reason)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                    }
-                    if let conclusion = snap.conclusion {
-                        Text(conclusion.serviceLayer)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                } else {
-                    Text("等待第 3 步端口核验结果…")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-            }
-        }
-    }
-
-    private func layer4ConclusionCard(_ snap: JointDiagnosisSnapshot) -> some View {
-        DiagnosticCard {
-            VStack(alignment: .leading, spacing: 7) {
-                Text("第四层 · 综合结论与误判边界核对")
-                    .font(.subheadline.weight(.semibold))
-
+    private func evidence(_ snap: JointDiagnosisSnapshot) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
                 if let conclusion = snap.conclusion {
-                    Text(conclusion.overallSummary)
-                        .font(.callout.weight(.medium))
-                        .foregroundColor(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.09)))
-
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("综合结论").font(DiagnosticTypography.section).foregroundStyle(WorkbenchPalette.accent)
+                        Text(conclusion.overallSummary)
+                            .font(DiagnosticTypography.body.weight(.medium))
+                            .monospacedDigit()
+                        Text(ReportExporter.fixedDisclaimer)
+                            .font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
+                    }
+                    .textSelection(.enabled)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(WorkbenchPalette.selectionTint.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+                }
+                DisclosureGroup("本机网络与目标") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        let target = Text(snap.targetInput).font(DiagnosticTypography.mono)
+                        let ports = Text(snap.portSpec).font(DiagnosticTypography.mono)
+                        Text("目标 \(target) · 端口 \(ports)")
+                        if let ip = snap.resolvedIP, ip != snap.targetInput {
+                            Text("解析地址 \(Text(ip).font(DiagnosticTypography.mono))")
+                        }
+                        Text(snap.localContext.summaryLine).font(DiagnosticTypography.monoDetail)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
+                    .padding(.top, 6)
+                }
+                .foregroundStyle(WorkbenchPalette.muted)
+                pingCard(snap)
+                pathCard(snap)
+                portsCard(snap)
+                if let conclusion = snap.conclusion, !conclusion.falsePositiveChecks.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("误判核对").font(DiagnosticTypography.section)
                         ForEach(conclusion.falsePositiveChecks, id: \.self) { check in
-                            HStack(alignment: .top, spacing: 6) {
-                                Image(systemName: "checkmark.shield")
-                                    .font(.caption)
-                                    .foregroundColor(.blue)
-                                    .padding(.top, 2)
-                                Text(check)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
+                            Text(check).foregroundStyle(WorkbenchPalette.muted)
                         }
                     }
-                } else {
-                    Text("完成前三步取证后将自动生成四层综合判断与误判检查项。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                }
-
-                Divider()
-
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.circle")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .padding(.top, 1)
-                    Text(ReportExporter.fixedDisclaimer)
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                    .padding(14)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .diagnosisPanel()
                 }
             }
         }
     }
 
-    private func crossTabFooter(_ snap: JointDiagnosisSnapshot) -> some View {
-        HStack(spacing: 8) {
-            Text("延伸排查")
-                .font(.caption)
-                .foregroundColor(.secondary)
-            Button("在 PingTop 持续盯盘") { onSendToPingTop(snap.targetInput) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            Button("在 MTR 深入追踪") { onSendToMTR(snap.targetInput) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            Button("在 Nmap 扩展端口扫描") { onSendToNmap(snap.targetInput) }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            Spacer()
+    private func pingCard(_ snap: JointDiagnosisSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("连通性与抖动").font(DiagnosticTypography.section)
+                Spacer(minLength: 8)
+                if let ping = snap.pingSummary, let loss = ping.sampledLossPercent {
+                    Text("\(ping.received)/\(ping.sent) 响应")
+                        .monospacedDigit()
+                        .foregroundStyle(WorkbenchPalette.muted)
+                    Text("丢包").foregroundStyle(WorkbenchPalette.muted)
+                    DiagnosticLossText(percent: loss)
+                }
+            }
+
+            if let ping = snap.pingSummary {
+                if ping.sampledLossPercent != nil {
+                    HStack(spacing: 10) {
+                        metricPair("最小延迟", ping.minMs)
+                        metricPair("平均延迟", ping.avgMs)
+                        metricPair("最大延迟", ping.maxMs)
+                        metricPair("抖动", ping.stdDevMs).help("往返延迟的标准差")
+                    }
+                } else {
+                    Text("暂无有效 ICMP 样本").foregroundStyle(WorkbenchPalette.muted)
+                }
+            } else {
+                Text("连通性探测 · \(store.step1PingStatus.rawValue)")
+                    .foregroundStyle(WorkbenchPalette.muted)
+            }
+            if let conclusion = snap.conclusion {
+                Text(conclusion.reachabilityLayer).monospacedDigit().foregroundStyle(WorkbenchPalette.muted)
+            }
+        }
+        .padding(14)
+        .diagnosisPanel()
+    }
+
+    private func pathCard(_ snap: JointDiagnosisSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("逐跳路径").font(DiagnosticTypography.section)
+                Spacer(minLength: 8)
+                if let diag = snap.mtrDiagnosis {
+                    DiagnosticPill(text: diag.severity.label, tint: diag.severity.tint, showDot: true)
+                }
+            }
+            if let diag = snap.mtrDiagnosis {
+                Text(diag.title).font(DiagnosticTypography.label)
+                Text(diag.detail).monospacedDigit().foregroundStyle(WorkbenchPalette.muted)
+            }
+
+            if !snap.mtrHops.isEmpty {
+                Divider()
+                pathHeader
+                ForEach(snap.mtrHops) { hop in
+                    pathRow(hop)
+                }
+            } else {
+                Text("逐跳探测 · \(store.step2PathStatus.rawValue)")
+                    .foregroundStyle(WorkbenchPalette.muted)
+            }
+        }
+        .padding(14)
+        .diagnosisPanel()
+    }
+
+    private var pathHeader: some View {
+        HStack(spacing: PathColumn.spacing) {
+            Text("跳数").frame(width: PathColumn.hop, alignment: .leading)
+            Text("地址").frame(maxWidth: .infinity, alignment: .leading)
+            Text("丢包率").frame(width: PathColumn.loss, alignment: .trailing)
+            Text("平均延迟（ms）").frame(width: PathColumn.delay, alignment: .trailing)
+        }
+        .font(DiagnosticTypography.label)
+        .foregroundStyle(WorkbenchPalette.muted)
+    }
+
+    private func pathRow(_ hop: MTRHopItem) -> some View {
+        let loss = hop.sampledLossPercent
+        let average = loss == nil ? nil : hop.avgMs
+        return HStack(spacing: PathColumn.spacing) {
+            Text("\(hop.hop)")
+                .monospacedDigit()
+                .foregroundStyle(WorkbenchPalette.muted)
+                .frame(width: PathColumn.hop, alignment: .leading)
+            Group {
+                if let ip = hop.ip {
+                    Text(ip).font(DiagnosticTypography.mono).textSelection(.enabled)
+                } else {
+                    Text("\(Text("*").font(DiagnosticTypography.mono)) 无回应")
+                        .foregroundStyle(WorkbenchPalette.muted)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            DiagnosticLossText(percent: loss)
+                .frame(width: PathColumn.loss, alignment: .trailing)
+            Text(average.map { String(format: "%.1f", $0) } ?? "—")
+                .monospacedDigit()
+                .foregroundStyle(average == nil ? WorkbenchPalette.muted : WorkbenchPalette.ink)
+                .frame(width: PathColumn.delay, alignment: .trailing)
         }
     }
 
-    private func metricPair(_ label: String, _ value: String) -> some View {
-        HStack {
-            Text(label)
-                .font(.caption2)
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            Spacer(minLength: 4)
-            Text(value)
-                .font(.system(.caption, design: .monospaced).monospacedDigit())
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+    private func portsCard(_ snap: JointDiagnosisSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("端口与服务").font(DiagnosticTypography.section)
+                Spacer(minLength: 8)
+                if let scan = snap.nmapResult {
+                    Text("引擎 · \(Text(scan.engineLabel).font(DiagnosticTypography.monoDetail))")
+                        .font(DiagnosticTypography.detail)
+                        .foregroundStyle(WorkbenchPalette.muted)
+                }
+            }
+            if let scan = snap.nmapResult {
+                let ports = scan.hosts.first?.ports ?? []
+                if ports.isEmpty {
+                    Text(scan.summary).foregroundStyle(WorkbenchPalette.muted)
+                } else {
+                    Divider()
+                    ForEach(ports) { port in
+                        portRow(port)
+                    }
+                }
+                if let conclusion = snap.conclusion {
+                    Text(conclusion.serviceLayer).monospacedDigit().foregroundStyle(WorkbenchPalette.muted)
+                }
+            } else {
+                Text("端口检测 · \(store.step3PortStatus.rawValue)")
+                    .foregroundStyle(WorkbenchPalette.muted)
+            }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(RoundedRectangle(cornerRadius: 5).fill(Color(nsColor: .textBackgroundColor)))
+        .padding(14)
+        .diagnosisPanel()
     }
 
-    private func mtrSeverityColor(_ severity: MTRDiagnosis.Severity) -> Color {
-        switch severity {
-        case .healthy: return .green
-        case .rateLimitedIntermediate: return .blue
-        case .pathDegraded: return .orange
-        case .targetUnreachable: return .red
-        case .partialBlind: return .yellow
+    private func portRow(_ port: NmapPortEntry) -> some View {
+        let service = [port.serviceName, port.product, port.version].filter { !$0.isEmpty }.joined(separator: " ")
+        return HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(verbatim: "\(port.port)/\(port.protocolName)")
+                .font(DiagnosticTypography.mono.weight(.semibold))
+                .frame(width: 82, alignment: .leading)
+            DiagnosticPortStatus(state: port.state)
+                .frame(width: 86, alignment: .leading)
+            Text(service.isEmpty ? "—" : service)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Text(port.reason.isEmpty ? "—" : port.reason)
+                .font(DiagnosticTypography.monoDetail)
+                .foregroundStyle(WorkbenchPalette.muted)
+                .multilineTextAlignment(.trailing)
+                .frame(width: 112, alignment: .trailing)
         }
+        .textSelection(.enabled)
+    }
+
+    private func metricPair(_ label: String, _ value: Double?) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label).font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
+            Text(value.map { String(format: "%.2f ms", $0) } ?? "—")
+                .font(DiagnosticTypography.mono.weight(.medium))
+                .foregroundStyle(value == nil ? WorkbenchPalette.muted : WorkbenchPalette.ink)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 5)
     }
 }

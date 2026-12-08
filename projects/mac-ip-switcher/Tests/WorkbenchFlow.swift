@@ -1,12 +1,44 @@
 import AppKit
 import Security
 
-@MainActor private func waitFor(_ reason: String, _ condition: () -> Bool) async {
-    for _ in 0..<500 {
-        if condition() { return }
+@MainActor func waitFor(_ reason: @autoclosure () -> String, _ condition: () -> Bool) async {
+    let deadline = ProcessInfo.processInfo.systemUptime + 5
+    while !condition() {
+        guard ProcessInfo.processInfo.systemUptime < deadline else { fatalError(reason()) }
         try? await Task.sleep(nanoseconds: 10_000_000)
     }
-    fatalError(reason)
+}
+
+@MainActor private final class QuickPopoverTransition: NSObject, NSPopoverDelegate {
+    private(set) var isOpen = false
+
+    func popoverDidShow(_ notification: Notification) { isOpen = true }
+    func popoverDidClose(_ notification: Notification) { isOpen = false }
+}
+
+@MainActor private func waitForStatusButton(_ status: NSStatusItem) async -> NSStatusBarButton {
+    await waitFor(
+        "状态栏按钮未完成布局（应用活跃=\(NSApp.isActive)，状态项可见=\(status.isVisible)，"
+            + "按钮可见区=\(status.button?.visibleRect ?? .zero)，窗口位置=\(status.button?.window?.frame ?? .zero)）"
+    ) {
+        guard NSApp.isActive, status.isVisible, let button = status.button, !button.isHiddenOrHasHiddenAncestor,
+              let window = button.window, window.isVisible else { return false }
+        // 状态栏窗口可能已存在，但按钮在菜单栏完成布局前无法作为弹层锚点。
+        let visibleBounds = button.bounds.intersection(button.visibleRect)
+        guard !visibleBounds.isEmpty else { return false }
+        let screenRect = window.convertToScreen(button.convert(visibleBounds, to: nil))
+        return NSScreen.screens.contains { $0.frame.intersects(screenRect) }
+    }
+    return status.button!
+}
+
+@MainActor private func waitForWorkbenchKey(_ window: NSWindow, after action: String) async {
+    await waitFor(
+        "\(action)后工作台未获得键盘焦点（应用活跃=\(NSApp.isActive)，窗口可见=\(window.isVisible)，"
+            + "当前键盘窗口=\(NSApp.keyWindow?.title ?? "无")）"
+    ) {
+        NSApp.isActive && window.isVisible && window.isKeyWindow && NSApp.keyWindow === window
+    }
 }
 
 @MainActor private func capture(_ view: NSView, at url: URL) throws {
@@ -35,9 +67,33 @@ import Security
     try capture(window.contentView!, at: url)
 }
 
+@MainActor private func capturePingTopSpreadsheetPreviews(_ bench: Workbench, in output: URL) async throws {
+    let store = bench.pingTopStore
+    store.removeAllTargets()
+    let targets = pingTopSpreadsheetRows.flatMap { $0 }
+    let imported = store.addTargetsFromText(targets.joined(separator: "\n"))
+    precondition(imported.added == 64 && imported.rejected.isEmpty && store.items.map(\.targetInput) == targets,
+                 "PingTop 预览需要 64 个独立目标")
+    precondition(!store.isRunning && !store.isScanningCIDR && store.totalSent == 0, "PingTop 预览仅展示静态导入")
+
+    bench.selectTab(1)
+    let window = bench.window
+    let variants: [(NSSize, NSAppearance.Name, String)] = [
+        (window.contentMinSize, .darkAqua, "工作台-PingTop-64目标-窄屏深色.png"),
+        (NSSize(width: 1280, height: 760), .aqua, "工作台-PingTop-64目标-宽屏浅色.png")
+    ]
+    for (size, appearance, filename) in variants {
+        window.appearance = NSAppearance(named: appearance)
+        window.setContentSize(size)
+        try await settleAndCapture(window, at: output.appendingPathComponent(filename))
+    }
+}
+
 @MainActor func workbenchFlow() async throws {
     let args = CommandLine.arguments
     let native = args.contains("--native")
+    testPingTopClipboardImport()
+    runWorkbenchShellTests()
     var output: URL?
     if let i = args.firstIndex(of: "--previews"), i+1 < args.count {
         output = URL(fileURLWithPath: args[i+1], isDirectory: true)
@@ -58,47 +114,53 @@ import Security
     app.defaults = prefs
     app.listServices = { [f] in [f.service] }
     app.monitor = SwitchMonitor(duration: 0, authorize: { _ in
-        guard authGate.wait(timeout: .now()+5) == .success else { throw FieldError("测试授权超时") }
+        guard authGate.wait(timeout: .now()+15) == .success else { throw FieldError("测试授权超时") }
         if cancelAuth { throw IPv4WriteError.authorization(errAuthorizationCanceled) }
         return f.access()
     }, ledger: f.ledger, route: { .interface("en0", wifi: true) }, runtime: { _,_ in .ready(f.service.current.address) })
     app.monitor.liveService = { _ in f.service }
     app.configure(); app.setCatalog([f.service])
     let bench = app.bench, window = bench.window
+    let popoverTransition = native ? QuickPopoverTransition() : nil
     var returns = 0, opens = 0
-    app.foregroundPermitsReturn = { true }
     app.present = { opens += 1; if native { bench.show() } }
     app.returned = { returns += 1; if native { bench.show() } }
-    if native {
-        print("Native fixture: mounting status item")
+    if let popoverTransition {
+        app.popover.delegate = popoverTransition
         app.mountStatusItem()
-        await waitFor("status anchor not attached") { app.status.button?.window != nil }
         NSApp.activate(ignoringOtherApps: true)
-        await waitFor("fixture activation") { NSApp.isActive }
-        try? await Task.sleep(nanoseconds: 200_000_000)
-        let anchor = app.status.button!
-        FileHandle.standardError.write(Data("Test status anchor visible=\(anchor.window?.isVisible == true), frame=\(anchor.frame), action=\(String(describing: anchor.action))\n".utf8))
-        precondition(NSApp.sendAction(anchor.action!, to: anchor.target, from: anchor))
-        FileHandle.standardError.write(Data("Popover immediately after status action: \(app.popover.isShown)\n".utf8))
-        await waitFor("status item failed to open quick entry") { app.popover.isShown }
+        let anchor = await waitForStatusButton(app.status)
+        guard let action = anchor.action, let target = anchor.target, target === app else {
+            fatalError("状态栏按钮未绑定快速入口动作")
+        }
+        precondition(NSApp.sendAction(action, to: target, from: anchor), "状态栏按钮动作发送失败")
+        await waitFor("状态栏按钮未完成打开快速入口（didShow=\(popoverTransition.isOpen)，已显示=\(app.popover.isShown)）") {
+            popoverTransition.isOpen && app.popover.isShown && app.quick.view.window?.isVisible == true
+        }
     }
     let quick = app.quick
-    quick.view.setFrameSize(quick.preferredContentSize)
+    if !native { quick.view.setFrameSize(quick.preferredContentSize) }
     if let output { try capture(quick.view, at: output.appendingPathComponent("快速入口.png")) }
     precondition(quick.shortcuts.count == 2)
-    quick.shortcuts[0].performClick(nil)
+    let presetButton = quick.shortcuts[0]
+    if native {
+        precondition(presetButton.window === quick.view.window && !presetButton.visibleRect.isEmpty,
+                     "预设按钮应显示在快速入口弹层中")
+    }
+    presetButton.performClick(nil)
     precondition(opens == 1 && app.monitor.report?.phase == .draft && f.writes == 0)
+    if let popoverTransition {
+        await waitFor("选中预设后快速入口未关闭") {
+            !popoverTransition.isOpen && !app.popover.isShown && quick.view.window?.isVisible != true
+        }
+        await waitForWorkbenchKey(window, after: "选中预设")
+    }
     // Add a route to the preset without retyping its IPv4 fields.
     bench.adjust.performClick(nil)
     precondition(bench.address.stringValue == "192.0.2.42")
     if native {
-        await waitFor("editor did not become key") { window.isKeyWindow }
         window.contentView!.layoutSubtreeIfNeeded()
-        precondition(window.makeFirstResponder(bench.address))
-        precondition(bench.address.currentEditor() != nil)
-        window.selectKeyView(following: bench.address)
-        await Task.yield()
-        precondition(bench.mask.currentEditor() === window.firstResponder)
+        await testWorkbenchTabShortcuts(bench)
     }
     bench.destination.stringValue = "198.51.100.0/24"; bench.nextHop.stringValue = "192.0.2.1"
     bench.primary.performClick(nil)
@@ -106,7 +168,7 @@ import Security
     let operation = app.monitor.report!.id
     precondition(bench.preview.stringValue.contains("默认出口不变") && f.mutations == 0)
     if native {
-        await waitFor("workbench did not become key") { window.isKeyWindow }
+        await waitForWorkbenchKey(window, after: "生成路由预览")
     }
     if let output {
         window.appearance = NSAppearance(named: .aqua)
@@ -120,16 +182,24 @@ import Security
         prompt.title = "测试替身 · 授权边界"
         prompt.isReleasedWhenClosed = false
         prompt.center(); prompt.makeKeyAndOrderFront(nil)
-        await waitFor("fixture did not take key focus") { prompt.isKeyWindow && !window.isKeyWindow }
+        await waitFor("授权替身未接管键盘焦点") {
+            prompt.isKeyWindow && NSApp.keyWindow === prompt && !window.isKeyWindow
+        }
         challenge = prompt
     }
     // A real authorization sheet has finished dismissing when the system API returns.
-    challenge?.orderOut(nil)
+    if let challenge {
+        challenge.orderOut(nil)
+        await waitFor("授权替身未退出键盘焦点") {
+            !challenge.isVisible && !challenge.isKeyWindow && NSApp.keyWindow !== challenge
+        }
+    }
     authGate.signal()
     await waitFor("successful route and IPv4 write") { app.monitor.report?.after != nil }
     precondition(app.monitor.report?.phase == .verified && app.monitor.report?.id == operation)
     precondition(returns == (native ? 1 : 0) && f.writes == 1 && f.mutations == 1)
-    if native { await waitFor("same workbench did not regain key focus") { window.isKeyWindow }; challenge?.close() }
+    if native { await waitForWorkbenchKey(window, after: "授权返回") }
+    challenge?.close()
     await waitFor("route ownership not shown") { bench.routeUndo.isEnabled }
     precondition(bench.timeline.stringValue.contains("系统配置") && bench.timeline.stringValue.contains("接口状态"))
     let content = window.contentView!
@@ -217,6 +287,7 @@ import Security
         bench.destination.stringValue = "198.51.100.0/24"
         bench.nextHop.stringValue = "192.0.2.1"
         bench.loadSampleFixturesForPreview()
+        if args.contains("--shell-checks") { try checkShellLayouts(bench, output: output) }
         if native { bench.show() }
 
         let tabPreviews: [(Int, String)] = [
@@ -230,6 +301,7 @@ import Security
             bench.selectTab(tabIndex)
             try await settleAndCapture(window, at: output.appendingPathComponent(filename))
         }
+        try await capturePingTopSpreadsheetPreviews(bench, in: output)
     }
     if native {
         NSStatusBar.system.removeStatusItem(app.status)

@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import Combine
 
 struct Preset: Codable, Equatable {
     var id: String = UUID().uuidString
@@ -47,13 +48,15 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     return pasteboard.setString(text, forType: .string)
 }
 
-@MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+@MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var defaults = UserDefaults.standard
     var listServices: () -> [Service] = services
     var monitor = SwitchMonitor()
     let bench = Workbench()
     let quick = QuickEntry()
     let popover = NSPopover()
+    private var quickChanges: AnyCancellable?
+    private var quickUpdateQueued = false
     private let catalogGate = ReadGate<[Service]?>()
     private(set) var catalog: [Service] = []
     private var loading = false
@@ -146,6 +149,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         configure()
+        installMainMenu()
         mountStatusItem()
         present = { [weak self] in self?.bench.show() }
         returned = { [weak self] in self?.bench.show() }
@@ -153,9 +157,64 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
         configureHotKey()
         refreshCatalog()
-        bench.interfaceContext.refresh()
+        bench.refreshDiagnosticInterfaces()
         readRoute()
         updateBadge()
+    }
+
+    private func installMainMenu() {
+        let mainMenu = NSMenu()
+        let appEntry = mainMenu.addItem(withTitle: "IP 快捷设置", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "退出 IP 快捷设置", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appEntry.submenu = appMenu
+        let editEntry = mainMenu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "编辑")
+        let undo = edit.addItem(withTitle: "撤销", action: #selector(undoTextEditing), keyEquivalent: "z")
+        undo.target = self
+        let redo = edit.addItem(withTitle: "重做", action: #selector(redoTextEditing), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        redo.target = self
+        edit.addItem(.separator())
+        for (title, action, key) in [("剪切", #selector(NSText.cut(_:)), "x"),
+                                     ("复制", #selector(NSText.copy(_:)), "c")] {
+            edit.addItem(withTitle: title, action: action, keyEquivalent: key)
+        }
+        edit.addItem(withTitle: "粘贴", action: #selector(pasteFromEditMenu(_:)), keyEquivalent: "v").target = self
+        edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editEntry.submenu = edit
+        NSApp.mainMenu = mainMenu
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(undoTextEditing):
+            return NSApp.keyWindow?.firstResponder?.undoManager?.canUndo == true
+        case #selector(redoTextEditing):
+            return NSApp.keyWindow?.firstResponder?.undoManager?.canRedo == true
+        case #selector(pasteFromEditMenu(_:)):
+            return bench.canPasteTargetsHere || (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true
+        default:
+            return true
+        }
+    }
+
+    @objc private func undoTextEditing() { NSApp.keyWindow?.firstResponder?.undoManager?.undo() }
+    @objc private func redoTextEditing() { NSApp.keyWindow?.firstResponder?.undoManager?.redo() }
+
+    @objc private func pasteFromEditMenu(_ sender: NSMenuItem) {
+        if !bench.pasteInWorkbench() {
+            NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: sender)
+        }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if bench.window.isVisible {
+            bench.show()
+        } else {
+            openWorkbench(tab: bench.selectedTabIndex)
+        }
+        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -174,6 +233,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         status.button?.toolTip = "IP 快捷设置 \(RunningBuild.version)\n\(RunningBuild.path)"
         popover.behavior = .transient
         popover.contentViewController = quick
+        updateBadge()
     }
     func configure() {
         if let data = defaults.data(forKey: defaultsKey) {
@@ -186,16 +246,42 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         }
         quick.open = { [weak self] in self?.openWorkbench() }
         quick.openTab = { [weak self] tab in self?.openWorkbench(tab: tab) }
+        quick.openAbnormalPing = { [weak self] in
+            guard let self else { return }
+            self.bench.pingTopStore.searchQuery = ""
+            self.bench.pingTopStore.abnormalOnly = true
+            self.openWorkbench(tab: WorkbenchTab.pingTop.rawValue)
+        }
+        quick.refreshNetwork = { [weak self] in
+            guard let self, self.popover.isShown else { return }
+            self.refreshCatalog(force: true)
+            self.bench.refreshDiagnosticInterfaces()
+            self.updateQuickOverview()
+        }
+        quick.pasteTargets = { [weak self] in
+            guard let self else { return }
+            self.popover.performClose(nil)
+            self.bench.importPingTopClipboard()
+            self.present()
+        }
         quick.choose = { [weak self] preset in self?.pick(preset) }
         quick.restore = { [weak self] in guard let self else { return }; self.restorePlan(routeOnly: false, for: self.selected) }
         quick.settings = { [weak self] in self?.settings() }
+        observeQuickChanges()
         bench.onQuickTransferToTab = { [weak self] tab in self?.transferActiveTarget(toTab: tab) }
         bench.action = { [weak self] in self?.primary() }
         bench.back = { [weak self] in self?.cancel() }
         bench.revise = { [weak self] in
-            guard let self, self.monitor.report?.phase == .draft else { return }
+            guard let self, let draft = self.monitor.report, draft.phase == .draft else { return }
+            guard let selected = self.selected, selected.recoveryKey == draft.service.recoveryKey,
+                  selected.device == draft.service.device, selected.hardwareAddress == draft.service.hardwareAddress else {
+                self.monitor.invalidateDraft()
+                self.edit()
+                self.bench.showNote("所选有线网卡已变化，已清除原草稿。请核对网卡后重新填写。")
+                return
+            }
             self.screen = .editor; self.checking = false; self.generation = UUID()
-            self.bench.note.stringValue = ""; self.update()
+            self.bench.showNote(""); self.update()
         }
         bench.new = { [weak self] in self?.edit() }
         bench.recent = { [weak self] in self?.showHistory() }
@@ -258,7 +344,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
     func setCatalog(_ list: [Service]) {
         catalog = list.filter(\.wired)
-        bench.interfaceContext.applyServices(list)
+        if bench.selectedTabIndex != WorkbenchTab.network.rawValue { bench.refreshDiagnosticInterfaces() }
         if !monitor.busy, let pending = defaults.dictionary(forKey: "pendingRecoveryV13"),
            let key = pending["key"] as? String, let device = pending["device"] as? String,
            let service = catalog.first(where: { $0.recoveryKey == key && $0.device == device }),
@@ -316,8 +402,14 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
     @objc func openQuick() {
         if popover.isShown { popover.performClose(nil); return }
-        refreshCatalog(); readRoute(); update()
-        if let button = status?.button { popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY) }
+        refreshCatalog()
+        bench.refreshDiagnosticInterfaces()
+        readRoute()
+        update()
+        if let button = status?.button {
+            popover.contentSize = quick.preferredContentSize
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
     }
     func openWorkbench(tab: Int? = nil) {
         popover.performClose(nil)
@@ -339,12 +431,58 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         guard bench.selectedTabIndex == 0, screen != .editor, unread else { return }
         unread = false; defaults.set(false, forKey: "unreadV13"); updateBadge()
     }
-    private func updateBadge() { status?.button?.title = unread ? " •" : "" }
+    private func updateBadge() {
+        guard let button = status?.button else { return }
+        let title = quick.statusTitle(unread: unread)
+        if button.title != title { button.title = title }
+    }
+
+    private func observeQuickChanges() {
+        quickChanges = Publishers.MergeMany([
+            bench.interfaceContext.objectWillChange,
+            bench.pingTopStore.objectWillChange,
+            bench.mtrStore.objectWillChange,
+            bench.nmapStore.objectWillChange,
+            bench.jointStore.objectWillChange
+        ]).sink { [weak self] in
+            guard let self, !self.quickUpdateQueued else { return }
+            self.quickUpdateQueued = true
+            // Combine publishes before the write. Read the settled stores once per burst.
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.quickUpdateQueued = false
+                self.updateQuickOverview()
+            }
+        }
+    }
+
+    private func updateQuickOverview() {
+        var running: [WorkbenchTab: String] = [:]
+        let mtr = bench.mtrStore
+        if mtr.isRunning { running[.mtr] = mtr.currentRound > 0 ? "第 \(mtr.currentRound) 轮" : "追踪中" }
+        if bench.nmapStore.isScanning { running[.nmap] = "检测中" }
+        let joint = bench.jointStore
+        if joint.isRunning {
+            let steps: [(JointStepStatus, String)] = [
+                (joint.step1PingStatus, "检查连通性中"),
+                (joint.step2PathStatus, "检查路径中"),
+                (joint.step3PortStatus, "检查端口中"),
+                (joint.step4ConclusionStatus, "汇总结论中")
+            ]
+            running[.joint] = steps.first { $0.0 == .running }?.1 ?? "诊断中"
+        }
+        quick.updateNetwork(bench.interfaceContext, loadingServices: loading)
+        quick.updateActivity(bench.pingTopStore, running: running)
+        updateBadge()
+        if popover.isShown, popover.contentSize != quick.preferredContentSize {
+            popover.contentSize = quick.preferredContentSize
+        }
+    }
     func edit() {
         guard !monitor.busy else { return }
         generation = UUID(); checking = false; screen = .editor; selectedPreset = nil; newPreset = nil
-        if let service = selected { bench.fill(service.config) }
-        bench.note.stringValue = ""; update()
+        bench.fill(selected?.config ?? IPv4Configuration(values: [:]))
+        bench.showNote(""); update()
     }
     private func cancel() {
         generation = UUID(); checking = false
@@ -355,7 +493,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         guard !monitor.busy, let service = selected, preset.serviceID == service.id else { return }
         popover.performClose(nil); bench.selectTab(0); edit(); present()
         guard let manual = ManualIPv4(address: preset.address, mask: preset.mask, gateway: preset.router) else {
-            bench.note.stringValue = "该预设的地址或掩码无效，可新建方案。"; return
+            bench.showNote("该预设的地址或掩码无效，可新建方案。"); return
         }
         bench.fill(service.config.settingManual(manual)); selectedPreset = preset
         previewPlan()
@@ -367,6 +505,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
     private func previewPlan() {
         guard !monitor.busy, !checking, let service = selected, service.wired, service.devicePresent, service.canConfigure else { return }
+        bench.showNote("")
         do {
             let target: IPv4Configuration
             newPreset = nil
@@ -400,10 +539,10 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
                 }.value
                 guard generation == token else { return }
                 checking = false
-                if let err { update(); bench.note.stringValue = err }
+                if let err { update(); bench.showNote(err) }
                 else { freeze(plan) }
             }
-        } catch { bench.note.stringValue = error.localizedDescription }
+        } catch { bench.showNote(error.localizedDescription) }
     }
     private var displayedService: Service? {
         if screen == .editor { return selected }
@@ -416,7 +555,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         let previous = routeOnly ? service.config : (checkpoint(service) ?? service.config)
         var plan = ChangePlan(service: service, target: previous, restoring: true)
         if let owned, owned.serviceKey == service.recoveryKey { plan.route = .remove(owned) }
-        guard previous != service.config || plan.route.needsPrivilege else { edit(); bench.note.stringValue = "当前已与恢复记录一致。"; return }
+        guard previous != service.config || plan.route.needsPrivilege else { edit(); bench.showNote("当前已与恢复记录一致。"); return }
         selectedPreset = nil; newPreset = nil; bench.fill(previous); freeze(plan)
     }
     private func prepareProbe() {
@@ -464,7 +603,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             if !r.phase.busy && lastTerminal != r.id {
                 defaults.removeObject(forKey: "pendingRecoveryV13")
                 lastTerminal = r.id
-                unread = !(bench.window.isKeyWindow && bench.window.isVisible && screen == .operation)
+                unread = !(bench.window.isKeyWindow && bench.window.isVisible && screen == .operation
+                           && bench.selectedTabIndex == WorkbenchTab.network.rawValue)
                 defaults.set(unread, forKey: "unreadV13"); updateBadge()
             }
         }
@@ -480,10 +620,15 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         let busy = monitor.busy
         let saved = selected.map(ordered) ?? []
         quick.update(selected, presets: busy ? [] : saved, unread: unread, canRestore: !busy && canRestore(selected))
+        updateQuickOverview()
         bench.setCatalog(catalog, selected: selected, saved: saved)
         let active = selected
         let runtimeIP = active.flatMap { $0.devicePresent && $0.linkActive != false ? $0.current.address : nil } ?? ""
-        bench.current.stringValue = "\(active?.displayName ?? "请连接或选择有线网卡")\n配置　\(active?.config.summary ?? "—")　　运行 IPv4　\(runtimeIP.isEmpty ? "暂无" : runtimeIP)"
+        if let active {
+            bench.current.stringValue = "\(active.name) · \(active.device)　·　运行 IPv4　\(runtimeIP.isEmpty ? "暂无" : runtimeIP)\n当前配置　\(active.config.summary)"
+        } else {
+            bench.current.stringValue = "请连接或选择有线网卡。"
+        }
         bench.restoreButton.isEnabled = !busy && canRestore(displayedService)
         bench.routeUndo.isEnabled = !busy && owned != nil && owned?.serviceKey == displayedService?.recoveryKey
         bench.detailText.stringValue = "\(RunningBuild.version) · \(RunningBuild.path)\n路由记录　\(routeStatus)"
@@ -494,9 +639,9 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         }
         let report = monitor.report
         if screen == .editor {
-            bench.preview.stringValue = "出接口　\(active?.device ?? "—")"
-            bench.timeline.stringValue = checking ? "正在检查前缀冲突与下一跳…" : "等待预览"
-            bench.state(editing: !checking, busy: checking, primary: "预览方案", back: checking)
+            bench.preview.stringValue = ""
+            bench.timeline.stringValue = ""
+            bench.state(editing: !checking, busy: checking, primary: checking ? "正在核对路由…" : "预览方案", back: checking)
             bench.primary.isEnabled = !checking && active?.canConfigure == true && active?.devicePresent == true
         } else if let data = screen == .history ? archived : report?.snapshot {
             let interrupted = screen == .history && data.phase.busy && !busy
@@ -510,16 +655,24 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             bench.preview.stringValue = data.route
             let trail = data.events.dropLast().map { $0.phase.rawValue }.joined(separator: " → ")
             let heading = trail.isEmpty ? phase : "\(trail) → \(phase)"
-            bench.timeline.stringValue = "\(heading)\n\n系统配置　\(data.configuration)\n接口状态　\(data.runtime)\nIPv4 默认出口　\(data.exit)"
-            bench.note.stringValue = data.routeResult
+            let draft = screen == .operation && data.phase == .draft
+            if draft { bench.timeline.stringValue = "" }
+            else if busy { bench.timeline.stringValue = heading }
+            else {
+                bench.timeline.stringValue = "\(heading)\n\n系统配置　\(data.configuration)\n接口状态　\(data.runtime)\nIPv4 默认出口　\(data.exit)"
+            }
+            bench.showNote(data.routeResult)
             let times = data.events.map { "\($0.time.formatted(date: .omitted, time: .standard))  \($0.phase.rawValue)" }
             bench.detailText.stringValue += "\n" + times.joined(separator: "　")
             bench.detailText.stringValue += "\n操作 \(data.id.uuidString) · \(data.date.formatted())\n原配置　\(data.original)"
-            let draft = screen == .operation && data.phase == .draft
-            bench.state(editing: false, busy: busy, primary: draft ? (report?.plan.probe == true ? "验证授权" : "确认并授权") : (busy ? phase : (canOfferResultRestore ? "预览恢复" : "新建方案")), back: draft)
+            let reviewTitle = screen == .history ? "最近一次结果" : (data.restoring ? "恢复方案" : draft ? "变更预览" : "变更方案")
+            let action = draft ? (data.probe ? "验证授权" : "确认并授权")
+                : (busy ? phase : (canOfferResultRestore ? "预览恢复" : "新建方案"))
+            bench.state(editing: false, busy: busy, primary: action, back: draft, review: reviewTitle, showsTimeline: !draft)
         } else {
-            bench.targetText.stringValue = "—"; bench.timeline.stringValue = "暂无历史结果"; bench.preview.stringValue = ""; bench.note.stringValue = ""
-            bench.state(editing: false, busy: false, primary: "新建方案", back: false)
+            bench.targetText.stringValue = ""; bench.timeline.stringValue = ""; bench.preview.stringValue = ""
+            bench.showNote("")
+            bench.state(editing: false, busy: false, primary: "新建方案", back: false, review: "暂无历史结果")
         }
         bench.adjust.isHidden = !(screen == .operation && report?.phase == .draft && report?.plan.probe == false && report?.plan.restoring == false)
         bench.copyButton.title = screen == .editor ? "复制当前参数" : "复制诊断摘要"
@@ -534,15 +687,47 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         guard a.runModal() == .alertFirstButtonReturn else { return }
         presets.removeAll { $0.id == p.id }; savePresets(); edit()
     }
-    func message(_ title: String, _ info: String) { bench.note.stringValue = "\(title)　\(info)"; present() }
+    func message(_ title: String, _ info: String) { bench.showNote("\(title)　\(info)"); present() }
     private func transferActiveTarget(toTab tabIndex: Int) {
-        let service = displayedService ?? selected
+        let currentReport = monitor.report
+        let report: SwitchReport? = switch screen {
+        case .editor: nil
+        case .operation: currentReport
+        case .history: currentReport.flatMap { $0.id == archived?.id ? $0 : nil }
+        }
+        if screen == .history, report == nil, let archived, archived.route != RouteChange.none.detail {
+            bench.showNote("历史临时路由缺少原目的地址，已取消发送。请在诊断页手动输入目标。")
+            return
+        }
+        let service = displayedService ?? (screen == .operation ? report?.service : nil)
+        if screen == .history && service == nil {
+            bench.showNote("原有线网卡已不可用。请在诊断页明确选择出接口。")
+            return
+        }
         let activeDevice = service?.device
-        let dest = bench.destination.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let gwInput = bench.gateway.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hopInput = bench.nextHop.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let route = report?.plan.route
+        let dest: String
+        let hopInput: String
+        switch route {
+        case .add(let intent):
+            dest = intent.prefix.text
+            hopInput = intent.gateway
+        case .remove(let entry):
+            dest = entry.intent.prefix.text
+            hopInput = entry.intent.gateway
+        default:
+            dest = screen == .editor ? bench.destination.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            hopInput = screen == .editor ? bench.nextHop.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        }
+        let gwInput = screen == .editor && bench.mode.selectedSegment == 0
+            ? bench.gateway.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) : (report?.target.router ?? "")
         let runtimeRouter = service.flatMap { $0.devicePresent && !$0.current.router.isEmpty ? $0.current.router : nil }
         let configRouter = service.flatMap { !$0.config.router.isEmpty ? $0.config.router : nil }
+        let hasHistoryRoute = screen == .history && !dest.isEmpty
+        let gateways = hasHistoryRoute ? [] : [gwInput, hopInput, runtimeRouter ?? "", configRouter ?? ""]
+        let historyRouteWarning = hasHistoryRoute
+            ? "历史临时路由的目的 \(dest) 无法直接发送到此诊断页。请在诊断页输入目标。"
+            : nil
 
         func normalizedSingleTarget(_ raw: String) -> String? {
             let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -563,13 +748,13 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
                     candidates.append(validDest)
                 }
             }
-            for raw in [gwInput, hopInput, runtimeRouter ?? "", configRouter ?? ""] {
+            for raw in gateways {
                 if let valid = normalizedSingleTarget(raw), !candidates.contains(valid) {
                     candidates.append(valid)
                 }
             }
             guard !candidates.isEmpty else {
-                bench.note.stringValue = "当前未填写目的或网关，且所选网卡暂无运行网关；请填写后重试，或按 ⌘2 切至 PingTop 输入。"
+                bench.showNote(historyRouteWarning ?? "请先填写目的、网关或下一跳，或按 ⌘2 在\(WorkbenchTab.pingTop.title)输入。")
                 return
             }
             bench.sendToPingTop(candidates.joined(separator: "\n"), interface: activeDevice)
@@ -580,7 +765,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             if tabIndex == 3, !dest.isEmpty, (try? CIDRExpander.parseCIDR(dest)) != nil {
                 return dest
             }
-            for raw in [dest, gwInput, hopInput, runtimeRouter ?? "", configRouter ?? ""] {
+            for raw in [dest] + gateways {
                 if let valid = normalizedSingleTarget(raw) {
                     return valid
                 }
@@ -589,7 +774,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         }()
 
         guard let target else {
-            bench.note.stringValue = "当前未填写目的或网关，且所选网卡暂无运行网关；请填写后重试，或使用顶部页签直接输入目标。"
+            bench.showNote(historyRouteWarning ?? "请先填写要发送的 IP 或主机名，或在诊断页直接输入。")
             return
         }
         switch tabIndex {
@@ -631,7 +816,10 @@ func selfCheck() {
     print("版本 \(RunningBuild.version) · \(RunningBuild.path)")
     do { print("已只读解析内核 IPv4 路由表，共 \(try KernelRoutes.snapshot().count) 条。") }
     catch { fputs("路由表读取失败：\(error.localizedDescription)\n", stderr); exit(1) }
-    print("IPv4 默认出口：\(DefaultExit.read().label)")
+    let context = LocalNetworkContext.capture()
+    print("IPv4 默认出口：\(context.defaultExitDescription)")
+    let tunnels = context.interfaces.filter { $0.serviceName == "隧道" || LocalNetworkContext.isTunnelDevice($0.device) }
+    print("IPv4 隧道：\(tunnels.isEmpty ? "暂无" : tunnels.map(\.device).joined(separator: "、"))")
     for service in services() where service.isWiFi || service.usb != nil {
         print("\(service.displayName) · \(InterfaceRuntime.read(service, expiredWindow: false).text)")
     }

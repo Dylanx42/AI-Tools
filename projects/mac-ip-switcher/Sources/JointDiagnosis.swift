@@ -18,6 +18,10 @@ struct JointPingSummary: Codable, Equatable, Sendable {
     let avgMs: Double?
     let maxMs: Double?
     let stdDevMs: Double?
+
+    var sampledLossPercent: Double? {
+        sent > 0 ? lossPercent : nil
+    }
 }
 
 struct JointDiagnosisConclusion: Codable, Equatable, Sendable {
@@ -42,6 +46,13 @@ struct JointDiagnosisSnapshot: Codable, Equatable, Sendable {
     let mtrDiagnosis: MTRDiagnosis?
     let nmapResult: NmapScanResult?
     let conclusion: JointDiagnosisConclusion?
+}
+
+extension LocalNetworkContext {
+    func diagnosticRouteScope(interface: String?) -> String {
+        let setting = interface.map { "采集时指定接口 \($0)" } ?? "采集时使用系统自动选路"
+        return "\(setting)。本机默认出口快照为 \(defaultExitDescription)。目标实际出接口和回程路径未采集。"
+    }
 }
 
 @MainActor
@@ -133,17 +144,12 @@ final class JointDiagnosisStore: ObservableObject {
             }.value
             guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
 
+            let pingIfaceFlag = validInterface.map { " -b \($0)" } ?? ""
             let traceIfaceFlag = validInterface.map { " -i \($0)" } ?? ""
-            let nmapIfaceFlag = validInterface.map { " -e \($0)" } ?? ""
-            var commands = [
-                "ping -c 10 \(targetIP)",
+            let commands = [
+                "ping -c 10\(pingIfaceFlag) \(targetIP)",
                 "/usr/sbin/traceroute -n -q 1 -w 1 -m 30\(traceIfaceFlag) -- \(targetIP)"
             ]
-            if ToolLocator.find("nmap") != nil {
-                commands.append("nmap -n -sT -p \(normalizedPorts)\(nmapIfaceFlag) -oX - -- \(targetIP)")
-            } else {
-                commands.append("内置 TCP Connect 探测 -p \(normalizedPorts)\(validInterface.map { " (\($0))" } ?? "") -- \(targetIP)")
-            }
 
             var currentSnapshot = JointDiagnosisSnapshot(
                 id: UUID(),
@@ -203,7 +209,8 @@ final class JointDiagnosisStore: ObservableObject {
                 localContext: localContext,
                 ping: pingSummary,
                 mtrDiagnosis: mtrDiagnosis,
-                nmapResult: nmapResult
+                nmapResult: nmapResult,
+                requestedPortCount: expandedPorts.count
             )
             guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
             step4ConclusionStatus = .completed
@@ -238,8 +245,8 @@ final class JointDiagnosisStore: ObservableObject {
         var stats = RollingPingStats(bufferCapacity: 20)
         for seq in 1...10 {
             guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
-            let rtt = try await localSession.probeRTT(toIPv4: targetIP, token: 0x4A4F494E, probeSeq: UInt32(seq), timeout: 1.0)
-            stats.record(seq: seq, rttMs: rtt)
+            let outcome = try await localSession.probe(toIPv4: targetIP, token: 0x4A4F494E, probeSeq: UInt32(seq), timeout: 1.0)
+            stats.recordICMPOutcome(outcome, seq: seq)
             if seq < 10 {
                 try await Task.sleep(nanoseconds: 80_000_000)
             }
@@ -289,20 +296,9 @@ final class JointDiagnosisStore: ObservableObject {
         }
         guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
 
-        var discovered = TracerouteParser.parse(traceOutput)
-        if discovered.isEmpty {
-            discovered = [TracerouteHop(hop: 1, ip: targetIP, hostname: nil, rttMs: nil)]
-        }
-
-        var hops = discovered.map {
-            MTRHopItem(hop: $0.hop, ip: $0.ip, hostname: $0.hostname, isTarget: $0.ip == targetIP, stats: RollingPingStats(bufferCapacity: 20))
-        }
-        if let last = hops.last, !last.isTarget, last.ip != targetIP {
-            if last.ip != nil {
-                hops.append(MTRHopItem(hop: last.hop + 1, ip: targetIP, isTarget: true, stats: RollingPingStats(bufferCapacity: 20)))
-            } else {
-                hops[hops.count - 1].isTarget = true
-            }
+        var hops = MTRHopSampling.discoveredHops(traceOutput, targetIP: targetIP, capacity: 20)
+        guard hops.contains(where: { $0.ip != nil }) else {
+            return (hops, MTRDiagnostics.analyze(hops: hops))
         }
 
         let localSession = try ICMPProberSession(interface: interface, maxPacketsPerSecond: 100)
@@ -317,30 +313,11 @@ final class JointDiagnosisStore: ObservableObject {
 
         for round in 1...5 {
             guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
-            let results = await withTaskGroup(of: (Int, Double?).self) { group in
-                for hop in hops {
-                    guard let hopIP = hop.ip, validIP(hopIP) else { continue }
-                    let hopNo = hop.hop
-                    group.addTask {
-                        let rtt = try? await localSession.probeRTT(
-                            toIPv4: hopIP,
-                            token: UInt32(0x4A4D5400 | UInt32(hopNo & 0xFF)),
-                            probeSeq: UInt32(round),
-                            timeout: 0.9
-                        )
-                        return (hopNo, rtt)
-                    }
-                }
-                var out: [(Int, Double?)] = []
-                for await pair in group { out.append(pair) }
-                return out
-            }
+            let outcomes = await MTRHopSampling.probeRound(
+                hops: hops, session: localSession, round: round, tokenPrefix: 0x4A4D5400, timeout: 0.9
+            )
             guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
-            let rttMap = Dictionary(uniqueKeysWithValues: results)
-            for idx in hops.indices {
-                let rtt = hops[idx].ip != nil ? (rttMap[hops[idx].hop] ?? nil) : nil
-                hops[idx].stats.record(seq: round, rttMs: rtt)
-            }
+            MTRHopSampling.record(outcomes, round: round, in: &hops)
             if round < 5 {
                 try await Task.sleep(nanoseconds: 120_000_000)
             }
@@ -377,15 +354,7 @@ final class JointDiagnosisStore: ObservableObject {
                 activeProcessHandle = nil
             }
             guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
-            if !output.stdout.isEmpty {
-                return try NmapXMLParser.parse(
-                    output.stdout,
-                    commandLine: ([nmapURL.path] + args).joined(separator: " "),
-                    engineLabel: "nmap（原生 XML）"
-                )
-            }
-            let msg = output.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
-            throw NmapScanError.processFailed(msg.isEmpty ? "nmap 端口核验失败（退出码 \(output.exitCode)）。" : msg)
+            return try NmapXMLParser.parseProcessOutput(output)
         }
 
         let start = DispatchTime.now().uptimeNanoseconds
@@ -414,7 +383,11 @@ final class JointDiagnosisStore: ObservableObject {
         nmapResult: NmapScanResult? = nil,
         conclusion: JointDiagnosisConclusion? = nil
     ) -> JointDiagnosisSnapshot {
-        JointDiagnosisSnapshot(
+        var commands = base.equivalentCommands
+        if let nmapResult, !nmapResult.usedFallback, !nmapResult.commandLine.isEmpty {
+            commands.append(nmapResult.commandLine)
+        }
+        return JointDiagnosisSnapshot(
             id: base.id,
             timestamp: base.timestamp,
             targetInput: base.targetInput,
@@ -422,7 +395,7 @@ final class JointDiagnosisStore: ObservableObject {
             portSpec: base.portSpec,
             interface: base.interface,
             localContext: base.localContext,
-            equivalentCommands: base.equivalentCommands,
+            equivalentCommands: commands,
             pingSummary: pingSummary ?? base.pingSummary,
             mtrHops: mtrHops ?? base.mtrHops,
             mtrDiagnosis: mtrDiagnosis ?? base.mtrDiagnosis,
@@ -438,63 +411,64 @@ final class JointDiagnosisStore: ObservableObject {
         localContext: LocalNetworkContext,
         ping: JointPingSummary,
         mtrDiagnosis: MTRDiagnosis,
-        nmapResult: NmapScanResult
+        nmapResult: NmapScanResult,
+        requestedPortCount: Int? = nil
     ) -> JointDiagnosisConclusion {
+        let pingFinding: String
         let reachabilityLayer: String
-        if ping.received == 0 {
-            reachabilityLayer = "ICMP 不可达（10/10 超时，丢包 100%）。"
-        } else if ping.lossPercent > 0 {
-            reachabilityLayer = String(
-                format: "ICMP 部分可达（%d/%d 响应，丢包 %.1f%%，平均 %.2f ms，抖动 %.2f ms）。",
-                ping.received, ping.sent, ping.lossPercent, ping.avgMs ?? 0, ping.stdDevMs ?? 0
-            )
+        if let loss = ping.sampledLossPercent {
+            pingFinding = ping.received > 0
+                ? "直 Ping 收到 \(ping.received)/\(ping.sent) 次 ICMP 应答"
+                : "直 Ping 已发送 \(ping.sent) 次，未收到 ICMP 应答"
+            let lossText = String(format: "丢包 %.1f%%", loss)
+            let latency = [ping.avgMs.map { String(format: "平均 %.2f ms", $0) },
+                           ping.stdDevMs.map { String(format: "抖动 %.2f ms", $0) }]
+                .compactMap { $0 }
+            reachabilityLayer = ([pingFinding, lossText] + latency).joined(separator: "，") + "。"
         } else {
-            reachabilityLayer = String(
-                format: "ICMP 连通稳定（%d/%d 响应，0%% 丢包，最小/平均/最大 %.2f/%.2f/%.2f ms）。",
-                ping.received, ping.sent, ping.minMs ?? 0, ping.avgMs ?? 0, ping.maxMs ?? 0
-            )
+            pingFinding = "直 Ping 无有效样本"
+            reachabilityLayer = "\(pingFinding)（发送 0 次）。"
         }
 
-        let pathLayer = "\(mtrDiagnosis.title)：\(mtrDiagnosis.detail)"
+        let pathLayer = "\(mtrDiagnosis.title)。\(mtrDiagnosis.detail)"
+        let pathFinding: String
+        switch mtrDiagnosis.severity {
+        case .partialBlind:
+            pathFinding = "逐跳证据不足。\(mtrDiagnosis.detail)"
+        case .targetUnreachable:
+            pathFinding = "逐跳阶段未收到已采样目标的 ICMP 应答。"
+        case .pathDegraded:
+            pathFinding = "逐跳采样观察到应答质量异常，原因待核对。"
+        case .rateLimitedIntermediate:
+            pathFinding = "逐跳采样观察到中间跳应答偏差。"
+        case .healthy:
+            pathFinding = "逐跳样本未见持续性应答异常。"
+        }
 
-        let allPorts = nmapResult.hosts.first?.ports ?? []
-        let openPorts = allPorts.filter { $0.state == .open }
-        let closedPorts = allPorts.filter { $0.state == .closed }
-        let filteredPorts = allPorts.filter { $0.state == .filtered || $0.state == .openFiltered }
-
+        let ports = nmapResult.hosts.filter { $0.address == targetIP }.flatMap(\.ports)
+        let states = Dictionary(grouping: ports, by: \.state)
+        let stateOrder: [NmapPortEntry.PortState] = [.open, .closed, .filtered, .openFiltered, .closedFiltered, .unfiltered, .unknown]
+        let portFinding = stateOrder.compactMap { state -> String? in
+            guard let entries = states[state] else { return nil }
+            let label = state == .filtered ? "过滤或未响应" : state.badgeText
+            return "\(label) \(entries.count) 个"
+        }.joined(separator: "、")
+        let serviceFinding = ports.isEmpty ? "未采集到目标端口状态" : "端口结果 \(portFinding)"
+        let capturedPortCount = Set(ports.map(\.id)).count
         let serviceLayer: String
-        if allPorts.isEmpty {
-            serviceLayer = "未采集到端口状态。"
+        if let requestedPortCount, capturedPortCount < requestedPortCount {
+            serviceLayer = "\(serviceFinding)。请求 \(requestedPortCount) 个端口，取得 \(capturedPortCount) 个独立端口状态，其余状态未知。"
         } else {
-            let openDesc = openPorts.isEmpty ? "无" : openPorts.map { "\($0.port)/\($0.serviceName.isEmpty ? $0.protocolName : $0.serviceName)" }.joined(separator: "、")
-            serviceLayer = "开放 \(openPorts.count) 个（\(openDesc)），关闭 \(closedPorts.count) 个，过滤/无响应 \(filteredPorts.count) 个。"
+            serviceLayer = "\(serviceFinding)。"
         }
 
-        let overallSummary: String
-        if ping.received == 0 && !openPorts.isEmpty {
-            overallSummary = "主机业务端口已连通（开放 \(openPorts.count) 个端口），但 ICMP 全部无响应，属典型的禁 Ping 策略或安全组屏蔽 ICMP。"
-        } else if ping.received == 0 && !closedPorts.isEmpty {
-            overallSummary = "目标对端口返回 RST（关闭），网络三层可达但对应服务未监听，且主机可能屏蔽了 ICMP Echo。"
-        } else if ping.received == 0 && openPorts.isEmpty && closedPorts.isEmpty {
-            overallSummary = "ICMP 与目标 TCP 端口均无任何应答，请按 \(mtrDiagnosis.severity.label) 线索重点核查路由、出接口绑定（\(interface ?? localContext.defaultExitDescription)）及沿途防火墙。"
-        } else if mtrDiagnosis.severity == .pathDegraded {
-            overallSummary = "三层可通但路径存在劣化（\(mtrDiagnosis.title)），建议结合路径跳点与服务监听状态定位拥塞段。"
-        } else if openPorts.isEmpty && !filteredPorts.isEmpty {
-            overallSummary = "三层 ICMP 连通正常，但探测端口均被过滤或无响应，重点检查目标主机防火墙 / 安全组入站规则。"
-        } else if openPorts.isEmpty && !closedPorts.isEmpty {
-            overallSummary = "三层网络及路径健康，但被测端口均处于关闭状态，请检查目标主机对应进程是否启动及监听地址（是否仅监听 127.0.0.1）。"
-        } else {
-            overallSummary = "目标 \(targetInput)（\(targetIP)）三层连通、路径及所测业务端口均存在有效响应。"
-        }
-
-        var checks = [
-            "误判核对 1（ICMP 无响应 ≠ 主机断电）：若端口返回开放或 RST（closed），说明主机在线且三层可达，仅 ICMP Echo 被防火墙或内核策略丢弃。",
-            "误判核对 2（单跳丢包 ≠ 端到端故障）：MTR 中间某跳丢包或高延迟而终点 0% 丢包，通常是路由器控制面 ICMP 限速，不影响转发平面。",
-            "误判核对 3（filtered / closed 需结合上下文核实）：本机出接口为「\(interface ?? (localContext.defaultExitDevice ?? "自动"))」，请同时核对源地址回程路由、对端 ACL/防火墙及服务监听网卡。"
+        let targetLabel = targetInput == targetIP ? targetIP : "\(targetInput)（\(targetIP)）"
+        let overallSummary = "目标 \(targetLabel)。\(pingFinding)。\(serviceFinding)。\(pathFinding)"
+        let checks = [
+            "直 Ping 与 TCP 端口属于独立取证。开放端口说明本次 TCP 连接成功，关闭和过滤状态需结合扫描原因与监听情况。",
+            "逐跳 ICMP 应答反映探针结果。星号表示跳点地址未知，目标应答与转发故障位置需分别核对。",
+            localContext.diagnosticRouteScope(interface: interface)
         ]
-        if let selected = interface, let defaultDev = localContext.defaultExitDevice, selected != defaultDev {
-            checks[2] += " 注意：当前指定出接口 \(selected) 与默认出口 \(defaultDev) 不同，跨网段目标需确认存在对应明细静态路由。"
-        }
 
         return JointDiagnosisConclusion(
             reachabilityLayer: reachabilityLayer,
@@ -537,7 +511,8 @@ final class JointDiagnosisStore: ObservableObject {
             localContext: context,
             ping: ping,
             mtrDiagnosis: mtrFixture.diagnosis!,
-            nmapResult: nmapFixture.result!
+            nmapResult: nmapFixture.result!,
+            requestedPortCount: 3
         )
 
         store.snapshot = JointDiagnosisSnapshot(
@@ -549,7 +524,7 @@ final class JointDiagnosisStore: ObservableObject {
             interface: "en8",
             localContext: context,
             equivalentCommands: [
-                "ping -c 10 10.20.88.10",
+                "ping -c 10 -b en8 10.20.88.10",
                 "/usr/sbin/traceroute -n -q 1 -w 1 -m 30 -i en8 -- 10.20.88.10",
                 "nmap -n -sT -p 22,443,10050 -e en8 -oX - -- 10.20.88.10"
             ],

@@ -477,6 +477,73 @@ struct LocalNetworkContext: Codable, Equatable, Sendable {
     let primaryIPv4: String?
     let interfaces: [LocalInterfaceSnapshot]
 
+    static func diagnosticInterfaces(_ list: [Service], defaultDevice: String?) -> [LocalInterfaceSnapshot] {
+        let tunnels = liveIPv4Tunnels()
+        var servicesByDevice: [String: Service] = [:]
+        for service in list where service.devicePresent && service.enabled && service.ipv4Enabled {
+            if isTunnelDevice(service.device) && tunnels[service.device] == nil { continue }
+            if let previous = servicesByDevice[service.device] {
+                let hasRuntimeAddress = validIP(service.current.address) && service.linkActive != false
+                let previousHasRuntimeAddress = validIP(previous.current.address) && previous.linkActive != false
+                guard hasRuntimeAddress && !previousHasRuntimeAddress else { continue }
+            }
+            servicesByDevice[service.device] = service
+        }
+
+        var snapshots = tunnels
+        for (device, service) in servicesByDevice {
+            let tunnel = tunnels[device]
+            let config = service.current.address.isEmpty ? service.config : service.current
+            snapshots[device] = LocalInterfaceSnapshot(
+                serviceName: service.name, device: device,
+                ipv4Address: tunnel?.ipv4Address ?? config.address, subnetMask: tunnel?.subnetMask ?? config.mask,
+                router: tunnel?.router ?? config.router, isWiFi: service.isWiFi,
+                isWired: service.wired, linkActive: tunnel?.linkActive ?? service.linkActive
+            )
+        }
+        return snapshots.values.sorted { lhs, rhs in
+            if lhs.device == defaultDevice, rhs.device != defaultDevice { return true }
+            if rhs.device == defaultDevice, lhs.device != defaultDevice { return false }
+            return lhs.device.localizedStandardCompare(rhs.device) == .orderedAscending
+        }
+    }
+
+    private static func liveIPv4Tunnels() -> [String: LocalInterfaceSnapshot] {
+        var first: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&first) == 0 else { return [:] }
+        defer { freeifaddrs(first) }
+
+        var tunnels: [String: LocalInterfaceSnapshot] = [:]
+        var cursor = first
+        while let entry = cursor?.pointee {
+            cursor = entry.ifa_next
+            guard let address = entry.ifa_addr, Int32(address.pointee.sa_family) == AF_INET,
+                  entry.ifa_flags & UInt32(IFF_UP) != 0 else { continue }
+            let device = String(cString: entry.ifa_name)
+            guard tunnels[device] == nil,
+                  isTunnelDevice(device) || entry.ifa_flags & UInt32(IFF_POINTOPOINT) != 0 else { continue }
+            let ip = numericAddress(address)
+            guard validIP(ip), ip != "0.0.0.0" else { continue }
+            tunnels[device] = LocalInterfaceSnapshot(
+                serviceName: "隧道", device: device, ipv4Address: ip, subnetMask: numericAddress(entry.ifa_netmask),
+                router: "", isWiFi: false, isWired: false, linkActive: true
+            )
+        }
+        return tunnels
+    }
+
+    static func isTunnelDevice(_ device: String) -> Bool {
+        ["utun", "tun", "tap", "ppp", "ipsec", "gif", "stf"].contains { device.hasPrefix($0) }
+    }
+
+    private static func numericAddress(_ address: UnsafePointer<sockaddr>?) -> String {
+        guard let address else { return "" }
+        var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        guard getnameinfo(address, socklen_t(address.pointee.sa_len), &host, socklen_t(host.count),
+                          nil, 0, NI_NUMERICHOST) == 0 else { return "" }
+        return String(cString: host)
+    }
+
     static func capture() -> LocalNetworkContext {
         let exit = DefaultExit.read()
         let exitDevice: String?
@@ -486,30 +553,7 @@ struct LocalNetworkContext: Codable, Equatable, Sendable {
             exitDevice = nil
         }
 
-        let allServices = services()
-        let activeSnapshots = allServices
-            .filter { $0.devicePresent && $0.enabled && $0.ipv4Enabled }
-            .map { service -> LocalInterfaceSnapshot in
-                let activeIP = !service.current.address.isEmpty ? service.current.address : service.config.address
-                let activeMask = !service.current.mask.isEmpty ? service.current.mask : service.config.mask
-                let activeRouter = !service.current.router.isEmpty ? service.current.router : service.config.router
-                return LocalInterfaceSnapshot(
-                    serviceName: service.name,
-                    device: service.device,
-                    ipv4Address: activeIP,
-                    subnetMask: activeMask,
-                    router: activeRouter,
-                    isWiFi: service.isWiFi,
-                    isWired: service.wired,
-                    linkActive: service.linkActive
-                )
-            }
-            .sorted { lhs, rhs in
-                if lhs.device == exitDevice, rhs.device != exitDevice { return true }
-                if rhs.device == exitDevice, lhs.device != exitDevice { return false }
-                return lhs.device < rhs.device
-            }
-
+        let activeSnapshots = diagnosticInterfaces(services(), defaultDevice: exitDevice)
         let primaryIP = activeSnapshots.first(where: { $0.device == exitDevice && validIP($0.ipv4Address) })?.ipv4Address
             ?? activeSnapshots.first(where: { validIP($0.ipv4Address) && $0.linkActive != false })?.ipv4Address
             ?? activeSnapshots.first(where: { validIP($0.ipv4Address) })?.ipv4Address

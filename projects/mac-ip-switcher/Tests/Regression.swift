@@ -74,6 +74,84 @@ private func runtime() {
     check(test(), "timed out")
 }
 
+@MainActor private func reviseDraftAfterCatalogRefresh() async throws {
+    let fixture = Fixture()
+    let wire = fixture.service
+    let replacement = Service(locationID: wire.locationID, id: "replacement", name: "备用网卡", device: "en9",
+                              enabled: true, ipv4Enabled: true, config: dhcp, current: dhcp, isEthernet: true)
+    let suite = "local.ip-switcher.test.revise." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    var previous = SwitchReport(plan: ChangePlan(service: wire, target: wire.config))
+    previous.phase = .verified
+    let history = try JSONEncoder().encode(previous.snapshot)
+    defaults.set(history, forKey: "lastOperationV13")
+
+    let app = AppDelegate()
+    app.defaults = defaults
+    app.monitor = SwitchMonitor(authorize: { _ in fatalError("草稿回归无需授权") }, ledger: fixture.ledger)
+    app.configure()
+    app.setCatalog([wire])
+    let bench = app.bench
+    bench.address.stringValue = fixture.manual.address
+    bench.destination.stringValue = "198.51.100.30"
+    bench.nextHop.stringValue = "192.0.2.1"
+    bench.saveName.stringValue = "预览草稿"
+    bench.action()
+    await eventually { app.monitor.report?.phase == .draft }
+    let originalDraft = app.monitor.report?.id
+
+    app.setCatalog([wire])
+    bench.revise()
+    check(bench.address.stringValue == fixture.manual.address && bench.destination.stringValue == "198.51.100.30" &&
+          bench.nextHop.stringValue == "192.0.2.1" && bench.saveName.stringValue == "预览草稿", "同一服务刷新后应保留草稿")
+
+    bench.action()
+    await eventually { app.monitor.report?.phase == .draft && app.monitor.report?.id != originalDraft }
+    app.setCatalog([replacement])
+    check(app.selected?.recoveryKey == replacement.recoveryKey, "刷新后应选中备用网卡")
+    bench.revise()
+    check(app.monitor.report == nil && bench.primary.title == "预览方案", "切换网卡后应作废原草稿并返回编辑")
+    check(defaults.data(forKey: "lastOperationV13") == history, "作废草稿不应覆盖上一次核对结果")
+    check(bench.mode.selectedSegment == 1 && bench.address.stringValue == replacement.config.address &&
+          bench.mask.stringValue == replacement.config.mask && bench.gateway.stringValue == replacement.config.router, "应加载备用网卡的 IPv4 配置")
+    check([bench.destination, bench.nextHop, bench.saveName].allSatisfy { $0.stringValue.isEmpty } &&
+          !bench.note.isHidden && bench.note.stringValue.contains("已清除原草稿"), "应清除路由与预设输入并提示")
+}
+
+@MainActor private func historyRouteTransferAfterRestart() throws {
+    let fixture = Fixture()
+    let wire = fixture.make(IPv4Configuration(values: fixture.original.values.merging(["Router": "192.0.2.254"]) { _, new in new }))
+    let intent = try RouteIntent("198.51.100.30", "192.0.2.1", wire)
+    var report = SwitchReport(plan: ChangePlan(service: wire, target: wire.config, route: .add(intent)))
+    report.phase = .verified
+    let suite = "local.ip-switcher.test.history-restart." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(try JSONEncoder().encode(report.snapshot), forKey: "lastOperationV13")
+
+    let restarted = AppDelegate()
+    restarted.defaults = defaults
+    restarted.monitor = SwitchMonitor(authorize: { _ in fatalError("历史转发无需授权") }, ledger: fixture.ledger)
+    let bench = restarted.bench
+    bench.loadSampleFixturesForPreview()
+    restarted.configure()
+    restarted.setCatalog([wire])
+    let previousTarget = "203.0.113.77"
+    bench.mtrStore.targetInput = previousTarget
+
+    func checkBlockedTransfer() {
+        bench.recent()
+        bench.onQuickTransferToTab(WorkbenchTab.mtr.rawValue)
+        check(bench.selectedTabIndex == WorkbenchTab.network.rawValue && bench.mtrStore.targetInput == previousTarget &&
+              !bench.note.isHidden && bench.note.stringValue.contains("缺少原目的地址"), "重启后缺少原路由目标时应提示并中止转发")
+    }
+
+    checkBlockedTransfer()
+    check(restarted.monitor.prepare(ChangePlan(service: wire, target: wire.config)), "应可生成无关草稿")
+    checkBlockedTransfer()
+}
+
 extension SwitchMonitor {
     @discardableResult func start(_ target: IPv4Configuration, on service: Service, completed: @escaping (WriteReceipt?) -> Void) -> Bool {
         guard prepare(ChangePlan(service: service, target: target)) else { return false }
@@ -136,11 +214,15 @@ extension SwitchMonitor {
                 routes()
                 runtime()
                 try routeScenarios()
+                try await reviseDraftAfterCatalogRefresh()
+                try historyRouteTransferAfterRestart()
                 try await workbenchFlow()
                 await polling()
                 try await v2ToolchainTests()
+                try await pingTopRegressionTests()
+                try diagnosticEvidenceTests()
                 print("PASS all 1.3 candidate regressions")
-                print("PASS all 2.0.0 workbench regressions")
+                print("PASS all 2.1.0 workbench regressions")
                 exit(0)
             } catch { print(error); exit(1) }
         }

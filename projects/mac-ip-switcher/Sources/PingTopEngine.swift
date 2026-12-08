@@ -100,31 +100,43 @@ enum HostMonitorState: Equatable, Codable, Sendable {
     case unreachable
     case paused
     case resolveError(String)
+    case probeError(String)
 
     var label: String {
         switch self {
-        case .pending: return "等待中"
+        case .pending: return "未测"
         case .alive: return "正常"
-        case .degraded: return "波动/丢包"
-        case .unreachable: return "不可达"
+        case .degraded: return "有丢包"
+        case .unreachable: return "ICMP 无响应"
         case .paused: return "已暂停"
         case .resolveError: return "解析失败"
+        case .probeError: return "本地失败"
         }
+    }
+
+    var probeErrorDetail: String? {
+        if case .probeError(let detail) = self { return detail }
+        return nil
     }
 
     var isAbnormal: Bool {
         switch self {
-        case .degraded, .unreachable, .resolveError: return true
+        case .degraded, .unreachable, .resolveError, .probeError: return true
         case .pending, .alive, .paused: return false
         }
     }
 
-    static func classify(stats: RollingPingStats, isPaused: Bool, resolveError: String?) -> HostMonitorState {
+    static func classify(
+        stats: RollingPingStats, isPaused: Bool, resolveError: String?, probeFailure: String? = nil
+    ) -> HostMonitorState {
+        if isPaused {
+            return .paused
+        }
         if let resolveError {
             return .resolveError(resolveError)
         }
-        if isPaused {
-            return .paused
+        if let probeFailure {
+            return .probeError(probeFailure)
         }
         if stats.sent == 0 {
             return .pending
@@ -151,6 +163,7 @@ struct HostMonitorItem: Identifiable, Equatable, Codable, Sendable {
     let targetInput: String
     var resolvedIP: String?
     var resolveFailure: String?
+    var probeFailure: String? = nil
     var state: HostMonitorState
     var isPaused: Bool
     var selectedForChart: Bool
@@ -178,12 +191,15 @@ struct HostMonitorItem: Identifiable, Equatable, Codable, Sendable {
         self.state = HostMonitorState.classify(stats: stats, isPaused: isPaused, resolveError: resolveFailure)
     }
 
-    mutating func refreshState() {
-        state = HostMonitorState.classify(stats: stats, isPaused: isPaused, resolveError: resolveFailure)
+    mutating func refreshState(globallyPaused: Bool = false) {
+        state = HostMonitorState.classify(
+            stats: stats, isPaused: isPaused || globallyPaused, resolveError: resolveFailure, probeFailure: probeFailure
+        )
     }
 }
 
 enum PingSortColumn: String, CaseIterable, Sendable {
+    case inputOrder = "导入顺序"
     case host = "目标"
     case state = "状态"
     case loss = "丢包率"
@@ -220,9 +236,10 @@ enum HistoryWindowOption: Int, CaseIterable, Sendable {
 
 @MainActor
 final class PingTopStore: ObservableObject {
+    static let maxPacketsPerSecond = 100
     @Published private(set) var items: [HostMonitorItem] = []
     @Published var isRunning: Bool = false
-    @Published var isPausedAll: Bool = false
+    @Published private(set) var isPausedAll: Bool = false
     @Published var isScanningCIDR: Bool = false
     @Published var probeInterval: TimeInterval = 1.0
     @Published var bufferCapacity: Int = 120 {
@@ -238,9 +255,10 @@ final class PingTopStore: ObservableObject {
         }
     }
     @Published var selectedInterface: String? = nil
-    @Published var sortColumn: PingSortColumn = .host
+    @Published var sortColumn: PingSortColumn = .inputOrder
     @Published var sortAscending: Bool = true
     @Published var searchQuery: String = ""
+    @Published var abnormalOnly = false
     @Published var statusMessage: String = "就绪"
     @Published var lastRejectedInputs: [(line: String, reason: String)] = []
 
@@ -252,7 +270,8 @@ final class PingTopStore: ObservableObject {
     private var sweepHandle: ProcessHandle?
     private var sweepSession: ICMPProberSession?
     private var nextTokenCounter: UInt32 = 1000
-    private var seqCounters: [UUID: Int] = [:]
+    private var nextProbeSequence: UInt32 = 0
+    private var pendingProbeSequences: [UUID: UInt32] = [:]
 
     deinit {
         monitorTask?.cancel()
@@ -268,6 +287,7 @@ final class PingTopStore: ObservableObject {
     var aliveCount: Int { items.filter { $0.state == .alive }.count }
     var abnormalCount: Int { items.filter { $0.state.isAbnormal }.count }
     var pausedCount: Int { items.filter { $0.state == .paused }.count }
+    var unmeasuredCount: Int { items.filter { $0.state == .pending }.count }
 
     var totalSent: Int {
         items.reduce(0) { $0 + $1.stats.sent }
@@ -291,21 +311,32 @@ final class PingTopStore: ObservableObject {
 
     var filteredAndSortedItems: [HostMonitorItem] {
         let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = query.isEmpty ? items : items.filter {
-            $0.targetInput.lowercased().contains(query) ||
-            ($0.resolvedIP?.lowercased().contains(query) ?? false) ||
-            $0.state.label.lowercased().contains(query)
+        let filtered = query.isEmpty && !abnormalOnly ? items : items.filter {
+            (!abnormalOnly || $0.state.isAbnormal) &&
+            (query.isEmpty || $0.targetInput.lowercased().contains(query) ||
+             ($0.resolvedIP?.lowercased().contains(query) ?? false) ||
+             $0.state.label.lowercased().contains(query))
         }
+        if sortColumn == .inputOrder {
+            return sortAscending ? filtered : Array(filtered.reversed())
+        }
+
+        let asc = sortAscending
         return filtered.sorted { lhs, rhs in
-            let asc = sortAscending
             switch sortColumn {
+            case .inputOrder:
+                return false
             case .host:
                 return asc ? (lhs.targetInput.localizedStandardCompare(rhs.targetInput) == .orderedAscending)
                            : (lhs.targetInput.localizedStandardCompare(rhs.targetInput) == .orderedDescending)
             case .state:
                 return asc ? (lhs.state.label < rhs.state.label) : (lhs.state.label > rhs.state.label)
             case .loss:
-                return compareOptional(lhs.stats.lossPercent, rhs.stats.lossPercent, ascending: asc)
+                return compareOptional(
+                    lhs.stats.sent > 0 ? lhs.stats.lossPercent : nil,
+                    rhs.stats.sent > 0 ? rhs.stats.lossPercent : nil,
+                    ascending: asc
+                )
             case .last:
                 return compareOptional(lhs.stats.lastMs, rhs.stats.lastMs, ascending: asc)
             case .min:
@@ -317,6 +348,15 @@ final class PingTopStore: ObservableObject {
             case .stdDev:
                 return compareOptional(lhs.stats.stdDevMs, rhs.stats.stdDevMs, ascending: asc)
             }
+        }
+    }
+
+    func sortByColumn(_ column: PingSortColumn) {
+        if sortColumn == column {
+            sortAscending.toggle()
+        } else {
+            sortColumn = column
+            sortAscending = true
         }
     }
 
@@ -352,36 +392,52 @@ final class PingTopStore: ObservableObject {
     func addTargetsFromText(_ raw: String) -> (added: Int, rejected: [(line: String, reason: String)]) {
         do {
             let parsed = try CIDRExpander.parseTargetList(raw)
-            let sanitizedRejected = parsed.rejected.map { (line: Self.summarizeRejectedLine($0.line), reason: $0.reason) }
-            lastRejectedInputs = sanitizedRejected
+            var rejected = parsed.rejected
             var existingKeys = Set(items.map { $0.targetInput.lowercased() })
-            var addedCount = 0
+            var additions: [HostMonitorItem] = []
             let hasChartSelected = items.contains(where: \.selectedForChart)
+            let limit = CIDRExpander.maxExpandedTargets
+            let remaining = max(0, limit - items.count)
+            let limitReason = "监控列表已达 \(limit) 个目标上限。"
+            var reachedLimit = false
 
             for target in parsed.targets {
                 let key = target.lowercased()
                 guard existingKeys.insert(key).inserted else { continue }
+                guard additions.count < remaining else {
+                    reachedLimit = true
+                    rejected.append((line: target, reason: limitReason))
+                    continue
+                }
                 nextTokenCounter &+= 1
                 let directIP = validIP(target) ? target : nil
-                let shouldSelect = !hasChartSelected && addedCount < 4
-                let item = HostMonitorItem(
+                let shouldSelect = !hasChartSelected && additions.count < 4
+                var item = HostMonitorItem(
                     targetInput: target,
                     resolvedIP: directIP,
-                    isPaused: isPausedAll,
                     selectedForChart: shouldSelect,
                     stats: RollingPingStats(bufferCapacity: bufferCapacity),
                     token: nextTokenCounter
                 )
-                items.append(item)
-                addedCount += 1
+                item.refreshState(globallyPaused: isPausedAll)
+                additions.append(item)
             }
 
-            if sanitizedRejected.isEmpty {
+            if !additions.isEmpty {
+                items.append(contentsOf: additions)
+                if abnormalOnly { abnormalOnly = false }
+                if !searchQuery.isEmpty { searchQuery = "" }
+            }
+            lastRejectedInputs = rejected.map { (Self.summarizeRejectedLine($0.line), $0.reason) }
+            let addedCount = additions.count
+            if reachedLimit {
+                statusMessage = "已导入 \(addedCount) 个目标，列表已达 \(limit) 个上限，\(rejected.count) 项未导入。"
+            } else if rejected.isEmpty {
                 statusMessage = addedCount > 0 ? "已导入 \(addedCount) 个目标。" : "未发现新增目标（已自动去重）。"
             } else {
-                statusMessage = "已导入 \(addedCount) 个目标，忽略 \(sanitizedRejected.count) 项无效输入。"
+                statusMessage = "已导入 \(addedCount) 个目标，\(rejected.count) 项未导入。"
             }
-            return (addedCount, sanitizedRejected)
+            return (addedCount, rejected)
         } catch {
             lastRejectedInputs = [(Self.summarizeRejectedLine(raw), error.localizedDescription)]
             statusMessage = error.localizedDescription
@@ -480,7 +536,8 @@ final class PingTopStore: ObservableObject {
                             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                             .filter { validIP($0) }
                         let summary = addTargetsFromText(alive.joined(separator: "\n"))
-                        statusMessage = "fping 扫描 \(prefix.text) 完成：发现 \(alive.count) 台在线主机，新增 \(summary.added) 台。"
+                        let skipped = summary.rejected.isEmpty ? "" : " \(summary.rejected.count) 项未加入列表。"
+                        statusMessage = "fping 扫描 \(prefix.text) 完成：发现 \(alive.count) 台在线主机，新增 \(summary.added) 台。\(skipped)"
                         return
                     } else {
                         let detail = result.stderrString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -552,11 +609,9 @@ final class PingTopStore: ObservableObject {
             let aliveSet = Set(aliveIPs)
             let orderedAlive = addresses.filter { aliveSet.contains($0) }
             let summary = addTargetsFromText(orderedAlive.joined(separator: "\n"))
-            if fpingFallbackReason != nil {
-                statusMessage = "fping 受限已自动回退内置 ICMP 扫描 \(prefix.text) 完成：在线 \(orderedAlive.count) 台，新增 \(summary.added) 台。"
-            } else {
-                statusMessage = "内置 ICMP 发现 \(prefix.text) 完成：在线 \(orderedAlive.count) 台，新增 \(summary.added) 台。"
-            }
+            let discovery = fpingFallbackReason == nil ? "内置 ICMP 发现" : "fping 受限已回退内置 ICMP 扫描"
+            let skipped = summary.rejected.isEmpty ? "" : " \(summary.rejected.count) 项未加入列表。"
+            statusMessage = "\(discovery) \(prefix.text) 完成：在线 \(orderedAlive.count) 台，新增 \(summary.added) 台。\(skipped)"
         } catch is CancellationError {
             guard activeSweepID == sweepID else { return }
             statusMessage = "网段发现已取消。"
@@ -587,18 +642,21 @@ final class PingTopStore: ObservableObject {
 
     func removeItem(id: UUID) {
         items.removeAll { $0.id == id }
-        seqCounters.removeValue(forKey: id)
+        pendingProbeSequences.removeValue(forKey: id)
     }
 
     func removeAllTargets() {
         stop()
         items.removeAll()
-        seqCounters.removeAll()
+        searchQuery = ""
+        abnormalOnly = false
+        lastRejectedInputs = []
         statusMessage = "已清空监控列表。"
     }
 
     func togglePause(id: UUID) {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        guard !isPausedAll, let index = items.firstIndex(where: { $0.id == id }) else { return }
+        pendingProbeSequences.removeValue(forKey: id)
         items[index].isPaused.toggle()
         items[index].refreshState()
     }
@@ -609,11 +667,14 @@ final class PingTopStore: ObservableObject {
     }
 
     func clearStats() {
-        for index in items.indices {
-            items[index].stats.reset()
-            items[index].refreshState()
+        pendingProbeSequences.removeAll()
+        items = items.map { item in
+            var cleared = item
+            cleared.stats.reset()
+            cleared.probeFailure = nil
+            cleared.refreshState(globallyPaused: isPausedAll)
+            return cleared
         }
-        seqCounters.removeAll()
         statusMessage = "已清空历史统计。"
     }
 
@@ -623,11 +684,8 @@ final class PingTopStore: ObservableObject {
         if isRunning {
             if isPausedAll {
                 isPausedAll = false
-                for index in items.indices where items[index].isPaused {
-                    items[index].isPaused = false
-                    items[index].refreshState()
-                }
-                statusMessage = "已恢复全部目标探测。"
+                refreshPauseStates()
+                statusMessage = "已恢复监控。"
             }
             return
         }
@@ -638,7 +696,7 @@ final class PingTopStore: ObservableObject {
         }
 
         do {
-            let newSession = try ICMPProberSession(interface: selectedInterface, maxPacketsPerSecond: 100)
+            let newSession = try ICMPProberSession(interface: selectedInterface, maxPacketsPerSecond: Self.maxPacketsPerSecond)
             let runID = UUID()
             activeMonitorID = runID
             session = newSession
@@ -656,12 +714,10 @@ final class PingTopStore: ObservableObject {
     }
 
     func pauseAll() {
-        guard isRunning else { return }
+        guard isRunning, !isPausedAll else { return }
         isPausedAll = true
-        for index in items.indices {
-            items[index].isPaused = true
-            items[index].refreshState()
-        }
+        pendingProbeSequences.removeAll()
+        refreshPauseStates()
         statusMessage = "已暂停全部探测。"
     }
 
@@ -674,9 +730,58 @@ final class PingTopStore: ObservableObject {
         if isScanningCIDR || sweepTask != nil {
             cancelCIDRScan(updateStatus: false)
         }
+        pendingProbeSequences.removeAll()
         isRunning = false
-        isPausedAll = false
+        if isPausedAll {
+            isPausedAll = false
+            refreshPauseStates()
+        }
         statusMessage = "已停止探测。"
+    }
+
+    private func refreshPauseStates() {
+        items = items.map { item in
+            var refreshed = item
+            refreshed.refreshState(globallyPaused: isPausedAll)
+            return refreshed
+        }
+    }
+
+    func reserveProbeSequence(for id: UUID) -> UInt32 {
+        // The wire sequence stays unique across statistics resets. The chart sequence restarts at one.
+        nextProbeSequence &+= 1
+        pendingProbeSequences[id] = nextProbeSequence
+        return nextProbeSequence
+    }
+
+    func applyProbeResults(_ results: [(UUID, UInt32, Result<ICMPProbeOutcome, Error>)], timestamp: Date = Date()) {
+        guard !isPausedAll else { return }
+        let indexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
+        var updated = items
+        var changed = false
+        for (id, sequence, result) in results {
+            guard pendingProbeSequences[id] == sequence, let index = indexByID[id],
+                  !updated[index].isPaused else { continue }
+            pendingProbeSequences.removeValue(forKey: id)
+            let failure: String?
+            switch result {
+            case .success(.unreachable(let code)):
+                failure = "ICMP 本地发送失败（errno \(code)，\(String(cString: strerror(code)))）。"
+            case .success(let outcome):
+                let sampleSequence = updated[index].stats.sent + 1
+                updated[index].stats.recordICMPOutcome(outcome, seq: sampleSequence, timestamp: timestamp)
+                failure = nil
+            case .failure(is CancellationError):
+                continue
+            case .failure(let error):
+                failure = "ICMP 本地探测失败。\(error.localizedDescription)"
+            }
+            if let failure, updated[index].probeFailure == failure { continue }
+            updated[index].probeFailure = failure
+            updated[index].refreshState()
+            changed = true
+        }
+        if changed { items = updated }
     }
 
     private func runMonitorLoop(runID: UUID, using activeSession: ICMPProberSession) async {
@@ -694,7 +799,7 @@ final class PingTopStore: ObservableObject {
             let id: UUID
             let ip: String
             let token: UInt32
-            let seq: Int
+            let seq: UInt32
         }
 
         let batchSize = 64
@@ -723,26 +828,29 @@ final class PingTopStore: ObservableObject {
                     for id in batchIDs {
                         guard let item = currentByID[id], !item.isPaused,
                               let ip = item.resolvedIP, validIP(ip) else { continue }
-                        let nextSeq = (seqCounters[item.id] ?? 0) + 1
-                        seqCounters[item.id] = nextSeq
+                        let nextSeq = reserveProbeSequence(for: id)
                         jobs.append(ProbeJob(id: item.id, ip: ip, token: item.token, seq: nextSeq))
                     }
 
                     guard !jobs.isEmpty else { continue }
 
-                    let results = await withTaskGroup(of: (UUID, Int, Double?).self) { group in
+                    let results = await withTaskGroup(of: (UUID, UInt32, Result<ICMPProbeOutcome, Error>).self) { group in
                         for job in jobs {
                             group.addTask {
-                                let rtt = try? await activeSession.probeRTT(
-                                    toIPv4: job.ip,
-                                    token: job.token,
-                                    probeSeq: UInt32(truncatingIfNeeded: job.seq),
-                                    timeout: timeout
-                                )
-                                return (job.id, job.seq, rtt)
+                                do {
+                                    let outcome = try await activeSession.probe(
+                                        toIPv4: job.ip,
+                                        token: job.token,
+                                        probeSeq: job.seq,
+                                        timeout: timeout
+                                    )
+                                    return (job.id, job.seq, .success(outcome))
+                                } catch {
+                                    return (job.id, job.seq, .failure(error))
+                                }
                             }
                         }
-                        var collected: [(UUID, Int, Double?)] = []
+                        var collected: [(UUID, UInt32, Result<ICMPProbeOutcome, Error>)] = []
                         collected.reserveCapacity(jobs.count)
                         for await entry in group {
                             collected.append(entry)
@@ -751,14 +859,7 @@ final class PingTopStore: ObservableObject {
                     }
 
                     guard !Task.isCancelled, activeMonitorID == runID else { break }
-                    let sampleTime = Date()
-                    let indexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
-                    for (id, seq, rtt) in results {
-                        guard let index = indexByID[id], items.indices.contains(index) else { continue }
-                        guard !items[index].isPaused else { continue }
-                        items[index].stats.record(seq: seq, timestamp: sampleTime, rttMs: rtt)
-                        items[index].refreshState()
-                    }
+                    applyProbeResults(results)
                 }
             }
 
@@ -790,7 +891,7 @@ final class PingTopStore: ObservableObject {
             guard let index = indexByID[id], items.indices.contains(index) else { continue }
             items[index].resolvedIP = ip
             items[index].resolveFailure = err
-            items[index].refreshState()
+            items[index].refreshState(globallyPaused: isPausedAll)
         }
     }
 

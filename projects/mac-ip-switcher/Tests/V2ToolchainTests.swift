@@ -631,14 +631,16 @@ private func testReportExporter() throws {
     let nmapPayload = ReportExporter.payload(from: NmapStore.sampleFixture(), context: context)
     let jointPayload = ReportExporter.payload(from: JointDiagnosisStore.sampleFixture())
 
-    for payload in [pingPayload, mtrPayload, nmapPayload, jointPayload] {
+    let reports = [pingPayload, mtrPayload, nmapPayload, jointPayload]
+    let titles = ["批量 Ping 报告", "路径追踪报告", "端口检测报告", "综合诊断报告"]
+    for (payload, title) in zip(reports, titles) {
         checkV2(!payload.equivalentCommands.isEmpty, "\(payload.module.rawValue) equivalent CLI must not be empty")
         checkV2(payload.sampleCount > 0, "\(payload.module.rawValue) sampleCount > 0")
         checkV2(payload.disclaimer == ReportExporter.fixedDisclaimer, "\(payload.module.rawValue) fixed disclaimer")
         checkV2(!payload.localContext.interfaces.isEmpty, "\(payload.module.rawValue) context interfaces")
 
         let md = ReportExporter.toMarkdown(payload)
-        checkV2(md.contains("# \(payload.module.rawValue) 诊断报告"), "Markdown heading")
+        checkV2(md.hasPrefix("# \(title)\n"), "Markdown heading")
         checkV2(md.contains("- 生成时间："), "Markdown generatedAt")
         checkV2(md.contains("- 本机网络上下文：\(payload.localContext.summaryLine)"), "Markdown network context")
         checkV2(md.contains("- 采集样本数：\(payload.sampleCount)"), "Markdown sampleCount")

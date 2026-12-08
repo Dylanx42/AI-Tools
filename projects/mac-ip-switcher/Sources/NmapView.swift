@@ -1,11 +1,6 @@
 import Foundation
 import SwiftUI
 
-@MainActor
-private final class NmapUIState: ObservableObject {
-    @Published var exportErrorMessage: String?
-}
-
 struct NmapView: View {
     @ObservedObject var store: NmapStore
     @ObservedObject var interfaceContext: DiagnosticInterfaceContext
@@ -13,309 +8,155 @@ struct NmapView: View {
     var onSendToMTR: (String) -> Void = { _ in }
     var onSendToJoint: (String) -> Void = { _ in }
 
-    @StateObject private var ui = NmapUIState()
+    @StateObject private var ui = DiagnosisPageState()
+
+    private enum Column {
+        static let port: CGFloat = 84
+        static let status: CGFloat = 108
+        static let reason: CGFloat = 112
+        static let spacing: CGFloat = 12
+    }
 
     var body: some View {
-        VStack(spacing: 8) {
-            controlsCard
-            CommandPreviewBar(title: "等效 CLI", command: store.equivalentCommandPreview)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                DiagnosticPageTitle(tab: .nmap)
+                Spacer(minLength: 4)
+                settings
+                transferMenu(primaryTransferTarget)
+                DiagnosisReportTools(filename: "nmap-report", payload: { ReportExporter.payload(from: store) },
+                                     command: { store.result?.commandLine ?? store.equivalentCommandPreview }, error: $ui.exportError)
+            }
+            HStack(spacing: 10) {
+                DiagnosisField(label: "目标", prompt: "IP / 主机名 / CIDR", text: $store.targetInput)
+                    .onSubmit(startScan)
+                    .help("支持 CIDR，最大 /22")
+                    .disabled(store.isScanning)
+                if !store.hostDiscoveryOnly {
+                    DiagnosisField(label: "端口", prompt: "22,80,443", text: ports)
+                        .frame(maxWidth: 350)
+                        .help("支持端口范围，如 8000-8080")
+                        .disabled(store.isScanning)
+                }
+                DiagnosisAction(title: "开始检测", running: store.isScanning, target: store.targetInput,
+                                start: startScan, stop: { store.stopScan() })
+                    .disabled(store.pendingConfirmationWarning != nil && !store.isScanning)
+            }
+            HStack(spacing: 10) {
+                Picker("端口模板", selection: Binding(get: { store.selectedPreset }, set: { store.applyPreset($0) })) {
+                    ForEach(NmapPreset.allCases, id: \.self) { preset in
+                        Text(preset == .hostDiscoveryOnly ? "仅发现主机" : preset.rawValue).tag(preset)
+                    }
+                }
+                .fixedSize()
+                .disabled(store.isScanning)
+                Spacer(minLength: 4)
+                if store.isScanning {
+                    ProgressView().controlSize(.small)
+                    Text(store.result == nil ? "正在检测…" : "正在检测，下方为上次结果")
+                        .font(DiagnosticTypography.detail)
+                }
+            }
+            .foregroundStyle(WorkbenchPalette.muted)
             if let warning = store.pendingConfirmationWarning {
                 confirmationBanner(warning)
             }
-            if let err = ui.exportErrorMessage ?? store.errorMessage {
-                errorBanner(err)
-            }
+            DiagnosisError(exportError: $ui.exportError, storeError: $store.errorMessage)
             resultsArea
-            bottomBar
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onAppear {
-            store.refreshBinaryAvailability()
-        }
+        .diagnosisPage()
+        .onAppear { if !store.isScanning { store.refreshBinaryAvailability() } }
     }
 
-    // MARK: - Controls Card
+    private func startScan() {
+        guard !store.isScanning, store.pendingConfirmationWarning == nil,
+              !store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        store.startScan()
+    }
 
-    private var controlsCard: some View {
-        DiagnosticCard {
-            VStack(alignment: .leading, spacing: 8) {
-                // Row 1: Preset buttons + mode badge
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 6) {
-                        presetButtons
-                        Spacer(minLength: 4)
-                        engineBadge
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            presetButtons
-                            Spacer(minLength: 0)
-                        }
-                        engineBadge
-                    }
-                }
+    private var ports: Binding<String> {
+        Binding(get: { store.portSpec }, set: { value in
+            guard !store.isScanning else { return }
+            store.portSpec = value
+            if value != store.selectedPreset.defaultPorts { store.selectedPreset = .custom }
+        })
+    }
 
-                // Row 2: Target + Ports
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        targetField
-                        portField
-                    }
-                    VStack(spacing: 6) {
-                        targetField
-                        portField
-                    }
-                }
-
-                // Row 3: -sV toggle, interface, scan/stop/export
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) {
-                        optionsControls
-                        Spacer(minLength: 4)
-                        scanButtons
-                    }
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            optionsControls
-                            Spacer(minLength: 0)
-                        }
-                        HStack {
-                            scanButtons
-                            Spacer(minLength: 0)
-                        }
-                    }
-                }
+    private var settings: some View {
+        DiagnosisOptions(selectedInterface: $store.selectedInterface, interfaceContext: interfaceContext,
+                         running: store.isScanning) {
+            Toggle("识别服务版本", isOn: $store.serviceVersionDetection)
+                .disabled(store.hostDiscoveryOnly || !store.hasNmapBinary)
+            Text("当前引擎 · \(Text(engineLabel).font(DiagnosticTypography.monoDetail))")
+                .font(DiagnosticTypography.detail)
+                .foregroundStyle(WorkbenchPalette.muted)
+            if !store.hasNmapBinary {
+                Text("安装 nmap 后可启用服务版本识别。")
+                    .font(DiagnosticTypography.detail)
+                    .foregroundStyle(WorkbenchPalette.muted)
             }
         }
     }
 
-    private var presetButtons: some View {
-        HStack(spacing: 4) {
-            Text("模板")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: true, vertical: false)
-            ForEach(NmapPreset.allCases, id: \.self) { preset in
-                let selected = store.selectedPreset == preset
-                Button(presetLabel(preset)) {
-                    store.applyPreset(preset)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .tint(selected ? .accentColor : .secondary)
-                .background(
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(selected ? Color.accentColor.opacity(0.14) : Color.clear)
-                )
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(store.isScanning)
-            }
+    private var engineLabel: String {
+        if !store.hasNmapBinary {
+            return store.hostDiscoveryOnly ? "内置 ICMP" : "内置 TCP Connect"
         }
+        if store.hostDiscoveryOnly { return "nmap -sn" }
+        return store.serviceVersionDetection ? "nmap -sT -sV" : "nmap -sT"
     }
-
-    private func presetLabel(_ preset: NmapPreset) -> String {
-        switch preset {
-        case .opsCommon: return "运维常用"
-        case .networkDevice: return "网络设备"
-        case .webCommon: return "Web 常用"
-        case .hostDiscoveryOnly: return "主机发现 (-sn)"
-        case .custom: return "自定义"
-        }
-    }
-
-    @ViewBuilder
-    private var engineBadge: some View {
-        if store.hasNmapBinary {
-            DiagnosticPill(
-                text: store.hostDiscoveryOnly ? "nmap -sn（ICMP/ARP 主机发现）" : "nmap -sT（支持 -sV 服务识别）",
-                tint: .green,
-                showDot: true
-            )
-        } else {
-            DiagnosticPill(
-                text: "原生 TCP Connect 兜底模式（可 brew install nmap 启用服务识别）",
-                tint: .orange,
-                showDot: true
-            )
-        }
-    }
-
-    private var targetField: some View {
-        HStack(spacing: 6) {
-            Text("目标")
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: true, vertical: false)
-            TextField("IP / 主机名 / CIDR（最大 /22）", text: $store.targetInput)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-                .frame(minWidth: 160)
-                .onSubmit {
-                    if !store.isScanning {
-                        store.startScan()
-                    }
-                }
-        }
-    }
-
-    private var portField: some View {
-        HStack(spacing: 6) {
-            Text("端口")
-                .font(.caption.weight(.medium))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: true, vertical: false)
-            TextField(
-                store.hostDiscoveryOnly ? "-sn 模式不扫描端口" : "如 22,80,443,8000-8080",
-                text: Binding(
-                    get: { store.portSpec },
-                    set: { newVal in
-                        store.portSpec = newVal
-                        if store.selectedPreset != .custom && newVal != store.selectedPreset.defaultPorts {
-                            store.selectedPreset = .custom
-                        }
-                    }
-                )
-            )
-            .textFieldStyle(.roundedBorder)
-            .font(.system(.body, design: .monospaced))
-            .frame(minWidth: 145, maxWidth: 260)
-            .disabled(store.hostDiscoveryOnly || store.isScanning)
-        }
-    }
-
-    private var optionsControls: some View {
-        HStack(spacing: 8) {
-            Toggle("-sV 服务版本识别", isOn: $store.serviceVersionDetection)
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-                .disabled(store.hostDiscoveryOnly || !store.hasNmapBinary || store.isScanning)
-                .help(store.hasNmapBinary ? "启用 nmap -sV 探测监听端口服务版本" : "需安装 nmap 后支持 -sV 服务版本识别")
-
-            InterfacePickerControl(
-                selectedInterface: $store.selectedInterface,
-                interfaceContext: interfaceContext,
-                disabled: store.isScanning
-            )
-        }
-    }
-
-    private var scanButtons: some View {
-        HStack(spacing: 6) {
-            Button(store.isScanning ? "扫描中…" : "开始扫描") {
-                store.startScan()
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(store.isScanning || store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-            Button("停止") {
-                store.stopScan()
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(!store.isScanning)
-
-            DiagnosticExportButtons(baseFilename: "nmap-report") {
-                ReportExporter.payload(from: store)
-            } onError: { msg in
-                ui.exportErrorMessage = msg
-            }
-        }
-    }
-
-    // MARK: - Safety & Error Banners
 
     private func confirmationBanner(_ warning: String) -> some View {
-        HStack(alignment: .center, spacing: 8) {
+        HStack(spacing: 10) {
             Image(systemName: "exclamationmark.shield.fill")
-                .font(.title3)
-                .foregroundColor(.orange)
+                .font(DiagnosticTypography.section)
+                .foregroundStyle(.orange)
+                .accessibilityHidden(true)
             Text(warning)
-                .font(.caption.weight(.medium))
-                .foregroundColor(.primary)
+                .font(DiagnosticTypography.body)
+                .monospacedDigit()
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 6) {
-                Button("取消") {
-                    store.cancelPendingConfirmation()
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
-
+                Button("取消") { store.cancelPendingConfirmation() }
+                    .buttonStyle(.bordered)
                 Button("确认继续扫描") {
+                    guard !store.isScanning, store.pendingConfirmationWarning != nil else { return }
                     store.startScan(confirmedLargeScope: true)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(.orange)
-                .controlSize(.small)
-                .fixedSize(horizontal: true, vertical: false)
             }
+            .controlSize(.small)
+            .fixedSize()
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.orange.opacity(0.13)))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.orange.opacity(0.5), lineWidth: 0.9))
-    }
-
-    private func errorBanner(_ message: String) -> some View {
-        HStack(spacing: 8) {
-            Image(systemName: "xmark.octagon.fill")
-                .foregroundColor(.red)
-            Text(message)
-                .font(.caption)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button("关闭") {
-                ui.exportErrorMessage = nil
-                store.errorMessage = nil
-            }
-            .buttonStyle(.borderless)
-            .controlSize(.small)
+        .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(.orange.opacity(0.4))
+                .allowsHitTesting(false)
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 7).fill(Color.red.opacity(0.12)))
     }
 
-    // MARK: - Results Area
+    // MARK: - Results
 
     @ViewBuilder
     private var resultsArea: some View {
         if let scan = store.result {
-            VStack(spacing: 8) {
-                summaryStrip(for: scan)
-                ScrollView {
-                    LazyVStack(spacing: 8) {
-                        ForEach(scan.hosts) { host in
-                            hostResultCard(host)
-                        }
+            summaryStrip(for: scan)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(scan.hosts) { host in
+                        hostResultCard(host)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
-            DiagnosticCard {
-                VStack(spacing: 8) {
-                    if store.isScanning {
-                        ProgressView()
-                            .controlSize(.regular)
-                        Text("正在执行端口与可达性核验…")
-                            .font(.subheadline.weight(.medium))
-                    } else {
-                        Text("尚未执行端口核验")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundColor(.secondary)
-                        Text("open（监听中）· closed（可达未监听，返回 RST）· filtered（被防火墙/ACL 过滤或回程不可达，无响应）")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            DiagnosisPlaceholder(icon: "network",
+                                 title: store.isScanning ? "正在检测…" : "等待检测",
+                                 detail: store.hostDiscoveryOnly ? "当前模板仅发现主机。" :
+                                    "选择端口模板，或输入端口号及范围，例如 22,443,8000-8080。")
         }
     }
 
@@ -325,190 +166,122 @@ struct NmapView: View {
         let closedCount = allPorts.filter { $0.state == .closed }.count
         let filteredCount = allPorts.filter { $0.state == .filtered || $0.state == .openFiltered || $0.state == .closedFiltered }.count
 
-        return DiagnosticCard {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 8) {
-                    DiagnosticPill(text: scan.engineLabel, tint: scan.usedFallback ? .orange : .blue)
-                    Text(scan.summary)
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                    Spacer()
-                    portSummaryPills(open: openCount, closed: closedCount, filtered: filteredCount, elapsed: scan.elapsedSeconds)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 14) {
+                Text("\(scan.hosts.count) 台主机").font(DiagnosticTypography.section)
+                if !allPorts.isEmpty {
+                    Text("开放 \(openCount)").foregroundStyle(WorkbenchPalette.accent)
+                    Text("关闭 \(closedCount)")
+                    Text("过滤或疑似过滤 \(filteredCount)")
                 }
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        DiagnosticPill(text: scan.engineLabel, tint: scan.usedFallback ? .orange : .blue)
-                        Text(scan.summary)
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .lineLimit(2)
-                    }
-                    portSummaryPills(open: openCount, closed: closedCount, filtered: filteredCount, elapsed: scan.elapsedSeconds)
+                Spacer(minLength: 4)
+                if let elapsed = scan.elapsedSeconds {
+                    Text(String(format: "%.2f s", elapsed))
+                        .font(DiagnosticTypography.detail)
+                        .foregroundStyle(WorkbenchPalette.muted)
                 }
             }
+            .monospacedDigit()
+            Text("引擎 \(Text(scan.engineLabel).font(DiagnosticTypography.monoDetail)) · \(scan.summary)")
+                .font(DiagnosticTypography.detail)
+                .monospacedDigit()
+                .foregroundStyle(WorkbenchPalette.muted)
+                .textSelection(.enabled)
         }
-    }
-
-    private func portSummaryPills(open: Int, closed: Int, filtered: Int, elapsed: Double?) -> some View {
-        HStack(spacing: 6) {
-            DiagnosticPill(text: "open \(open)", tint: .green)
-                .monospacedDigit()
-            DiagnosticPill(text: "closed \(closed)", tint: .secondary)
-                .monospacedDigit()
-            DiagnosticPill(text: "filtered \(filtered)", tint: filtered > 0 ? .orange : .secondary)
-                .monospacedDigit()
-            if let elapsed {
-                Text(String(format: "%.2fs", elapsed))
-                    .font(.system(.caption, design: .monospaced).monospacedDigit())
-                    .foregroundColor(.secondary)
-            }
-        }
+        .padding(12)
+        .background(WorkbenchPalette.selectionTint.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func hostResultCard(_ host: NmapHostResult) -> some View {
-        DiagnosticCard {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text(host.address)
-                        .font(.system(.subheadline, design: .monospaced).weight(.semibold))
-                    if let name = host.hostname, !name.isEmpty {
-                        Text("(\(name))")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    DiagnosticPill(
-                        text: "\(host.status) · \(host.statusReason.isEmpty ? "已检查" : host.statusReason)",
-                        tint: host.status == "up" ? .green : .secondary,
-                        showDot: true
-                    )
-                    Spacer()
-                    HStack(spacing: 4) {
-                        Button("PingTop") { onSendToPingTop(host.address) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        Button("MTR") { onSendToMTR(host.address) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        Button("取证") { onSendToJoint(host.address) }
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(host.address).font(DiagnosticTypography.mono.weight(.semibold))
+                        .textSelection(.enabled)
+                    if let name = host.hostname, !name.isEmpty, name != host.address {
+                        Text(name).font(DiagnosticTypography.monoDetail)
+                            .foregroundStyle(WorkbenchPalette.muted)
+                            .lineLimit(1).truncationMode(.middle).help(name)
                     }
                 }
-
-                if host.ports.isEmpty {
-                    Text("主机发现模式或无端口条目（状态原因：\(host.statusReason.isEmpty ? "—" : host.statusReason)）。")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                } else {
-                    Divider()
-                    HStack(spacing: 6) {
-                        Text("端口")
-                            .frame(width: 72, alignment: .leading)
-                        Text("状态解读")
-                            .frame(width: 210, alignment: .leading)
-                        Text("服务 / 版本")
-                            .frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
-                        Text("判定依据")
-                            .frame(width: 90, alignment: .trailing)
-                    }
-                    .font(.caption2.weight(.semibold))
-                    .foregroundColor(.secondary)
-
+                Spacer(minLength: 4)
+                DiagnosticPill(text: hostStatusLabel(host.status),
+                               tint: host.status == "up" ? .green : WorkbenchPalette.muted, showDot: true)
+                    .fixedSize()
+                    .help(host.status)
+                if !host.statusReason.isEmpty {
+                    Text(host.statusReason).font(DiagnosticTypography.monoDetail)
+                        .foregroundStyle(WorkbenchPalette.muted)
+                        .lineLimit(1).help(host.statusReason)
+                }
+                transferMenu(host.address)
+            }
+            if host.ports.isEmpty {
+                Text("无端口记录").font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
+            } else {
+                Divider()
+                HStack(spacing: Column.spacing) {
+                    Text("端口").frame(width: Column.port, alignment: .leading)
+                    Text("状态").frame(width: Column.status, alignment: .leading)
+                    Text("服务 / 版本").frame(maxWidth: .infinity, alignment: .leading)
+                    Text("判定依据").frame(width: Column.reason, alignment: .trailing)
+                }
+                .font(DiagnosticTypography.label)
+                .foregroundStyle(WorkbenchPalette.muted)
+                LazyVStack(spacing: 0) {
                     ForEach(host.ports) { port in
                         portRow(port)
-                        if port.id != host.ports.last?.id {
-                            Divider().opacity(0.4)
-                        }
+                        if port.id != host.ports.last?.id { Divider() }
                     }
                 }
             }
+        }
+        .padding(12)
+        .diagnosisPanel()
+    }
+
+    private func hostStatusLabel(_ status: String) -> String {
+        switch status {
+        case "up": return "在线"
+        case "down": return "无响应"
+        case "", "unknown": return "未知"
+        default: return status
         }
     }
 
     private func portRow(_ port: NmapPortEntry) -> some View {
-        let stateInfo = portStateDisplay(port.state)
-        let serviceInfo = [port.serviceName, port.product, port.version]
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
-
-        return HStack(spacing: 6) {
-            Text("\(String(port.port))/\(port.protocolName)")
-                .font(.system(.caption, design: .monospaced).weight(.semibold).monospacedDigit())
-                .frame(width: 72, alignment: .leading)
-
-            DiagnosticPill(text: stateInfo.label, tint: stateInfo.color, showDot: true)
-                .frame(width: 210, alignment: .leading)
-
-            Text(serviceInfo.isEmpty ? (store.hasNmapBinary ? "—" : "未启用 -sV") : serviceInfo)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundColor(serviceInfo.isEmpty ? .secondary : .primary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
-
+        let service = [port.serviceName, port.product, port.version].filter { !$0.isEmpty }.joined(separator: " ")
+        return HStack(alignment: .firstTextBaseline, spacing: Column.spacing) {
+            Text(verbatim: "\(port.port)/\(port.protocolName)")
+                .font(DiagnosticTypography.mono.weight(.semibold))
+                .frame(width: Column.port, alignment: .leading)
+            DiagnosticPortStatus(state: port.state)
+                .frame(width: Column.status, alignment: .leading)
+            Text(service.isEmpty ? "—" : service)
+                .monospacedDigit()
+                .frame(maxWidth: .infinity, alignment: .leading)
             Text(port.reason.isEmpty ? "—" : port.reason)
-                .font(.system(.caption2, design: .monospaced))
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-                .frame(width: 90, alignment: .trailing)
+                .font(DiagnosticTypography.monoDetail)
+                .foregroundStyle(WorkbenchPalette.muted)
+                .multilineTextAlignment(.trailing)
+                .frame(width: Column.reason, alignment: .trailing)
         }
-        .padding(.vertical, 2)
+        .textSelection(.enabled)
+        .padding(.vertical, 7)
     }
 
-    private func portStateDisplay(_ state: NmapPortEntry.PortState) -> (label: String, color: Color) {
-        switch state {
-        case .open:
-            return ("open · 监听中", .green)
-        case .closed:
-            return ("closed · 可达未监听 (RST)", .secondary)
-        case .filtered:
-            return ("filtered · 防火墙/ACL过滤/回程不可达", .orange)
-        case .openFiltered:
-            return ("open|filtered · 开放或被过滤", .orange)
-        case .closedFiltered:
-            return ("closed|filtered · 关闭或被过滤", .orange)
-        case .unfiltered:
-            return ("unfiltered · 未过滤", .blue)
-        case .unknown:
-            return ("unknown · 未知", .secondary)
+    private func transferMenu(_ target: String?) -> some View {
+        Menu("发送到") {
+            if let target {
+                Button(WorkbenchTab.pingTop.title) { onSendToPingTop(target) }
+                Button(WorkbenchTab.mtr.title) { onSendToMTR(target) }
+                Button(WorkbenchTab.joint.title) { onSendToJoint(target) }
+            }
         }
-    }
-
-    // MARK: - Bottom Bar
-
-    private var bottomBar: some View {
-        HStack(spacing: 8) {
-            Text("跨页签流转")
-                .font(.caption)
-                .foregroundColor(.secondary)
-
-            Button("送去 PingTop") {
-                if let t = primaryTransferTarget { onSendToPingTop(t) }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(primaryTransferTarget == nil)
-
-            Button("送去 MTR") {
-                if let t = primaryTransferTarget { onSendToMTR(t) }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(primaryTransferTarget == nil)
-
-            Button("送去联合取证") {
-                if let t = primaryTransferTarget { onSendToJoint(t) }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .fixedSize(horizontal: true, vertical: false)
-            .disabled(primaryTransferTarget == nil)
-
-            Spacer()
-        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .disabled(target == nil)
+        .help(target ?? "请先输入目标")
     }
 
     private var primaryTransferTarget: String? {
@@ -517,5 +290,32 @@ struct NmapView: View {
         }
         let trimmed = store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
+    }
+}
+
+struct DiagnosticPortStatus: View {
+    let state: NmapPortEntry.PortState
+
+    var body: some View {
+        let (detail, color) = presentation
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 6, height: 6).accessibilityHidden(true)
+            Text(state.badgeText)
+        }
+        .fixedSize()
+        .help(detail)
+        .accessibilityLabel(detail)
+    }
+
+    private var presentation: (String, Color) {
+        switch state {
+        case .open: return ("open · 监听中", .green)
+        case .closed: return ("closed · 可达未监听（RST）", WorkbenchPalette.muted)
+        case .filtered: return ("filtered · 防火墙或 ACL 过滤，也可能回程不可达", .orange)
+        case .openFiltered: return ("open|filtered · 开放或被过滤", .orange)
+        case .closedFiltered: return ("closed|filtered · 关闭或被过滤", .orange)
+        case .unfiltered: return ("unfiltered · 未过滤", .blue)
+        case .unknown: return ("unknown · 未知", WorkbenchPalette.muted)
+        }
     }
 }
