@@ -298,6 +298,7 @@ private final class PingTopUIState: ObservableObject {
     @Published var detailTargetID: UUID?
     @Published var inspectedTargetID: UUID?
     @Published var showSettings = false
+    @Published var showTargetGroups = false
     @Published var showFpingPopover = false
     @Published var fpingCIDRInput = ""
     @Published var showRejectedPopover = false
@@ -358,6 +359,9 @@ struct PingTopView: View {
                 HStack(spacing: 10) {
                     DiagnosticPageTitle(tab: .pingTop)
                     Spacer(minLength: 4)
+                    PingTopTargetGroupsButton(store: store, isPresented: $ui.showTargetGroups) {
+                        ui.localNoticeMessage = nil
+                    }
                     Button {
                         ui.showSettings = true
                     } label: {

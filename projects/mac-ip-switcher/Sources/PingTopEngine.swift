@@ -238,6 +238,7 @@ enum HistoryWindowOption: Int, CaseIterable, Sendable {
 final class PingTopStore: ObservableObject {
     static let maxPacketsPerSecond = 100
     @Published private(set) var items: [HostMonitorItem] = []
+    @Published private var targetGroupSnapshot: PingTopTargetGroupStorage.Snapshot = .groups([])
     @Published var isRunning: Bool = false
     @Published private(set) var isPausedAll: Bool = false
     @Published var isScanningCIDR: Bool = false
@@ -262,6 +263,7 @@ final class PingTopStore: ObservableObject {
     @Published var statusMessage: String = "就绪"
     @Published var lastRejectedInputs: [(line: String, reason: String)] = []
 
+    private let targetGroupStorage: PingTopTargetGroupStorage
     private var activeMonitorID: UUID?
     private var activeSweepID: UUID?
     private var session: ICMPProberSession?
@@ -272,6 +274,10 @@ final class PingTopStore: ObservableObject {
     private var nextTokenCounter: UInt32 = 1000
     private var nextProbeSequence: UInt32 = 0
     private var pendingProbeSequences: [UUID: UInt32] = [:]
+
+    init(targetGroupsFile: URL = PingTopTargetGroupStorage.defaultFile) {
+        targetGroupStorage = PingTopTargetGroupStorage(file: targetGroupsFile)
+    }
 
     deinit {
         monitorTask?.cancel()
@@ -371,6 +377,107 @@ final class PingTopStore: ObservableObject {
         case (nil, nil):
             return false
         }
+    }
+
+    // MARK: - Saved Target Groups
+
+    var targetGroups: [PingTopTargetGroup] {
+        guard case .groups(let groups) = targetGroupSnapshot else { return [] }
+        return groups
+    }
+
+    var damagedTargetGroupRevision: PingTopTargetGroupStorage.DamagedRevision? {
+        guard case .unreadable(let revision) = targetGroupSnapshot else { return nil }
+        return revision
+    }
+
+    var targetGroupLoadError: PingTopTargetGroupError? {
+        // The monitor loop picks up newly appended targets on its next tick.
+        isRunning && !isPausedAll ? .activeMonitor : nil
+    }
+
+    func refreshTargetGroups() throws {
+        targetGroupSnapshot = try targetGroupStorage.read()
+    }
+
+    func saveTargetGroup(named rawName: String, replacing damagedRevision: PingTopTargetGroupStorage.DamagedRevision? = nil) throws {
+        guard !items.isEmpty else { throw PingTopTargetGroupError.emptyTargets }
+        try updateTargetGroups(replacing: damagedRevision) { groups in
+            let name = try Self.uniqueTargetGroupName(rawName, in: groups)
+            groups.append(PingTopTargetGroup(id: UUID(), name: name, targets: items.map(\.targetInput)))
+        }
+    }
+
+    @discardableResult
+    func loadTargetGroup(id: UUID) throws -> (added: Int, rejected: [(line: String, reason: String)]) {
+        if let error = targetGroupLoadError { throw error }
+        try refreshTargetGroups()
+        if damagedTargetGroupRevision != nil { throw PingTopTargetGroupError.unreadableStorage }
+        guard let group = targetGroups.first(where: { $0.id == id }) else {
+            throw PingTopTargetGroupError.missingGroup
+        }
+        return addTargetsFromText(group.targets.joined(separator: "\n"))
+    }
+
+    func renameTargetGroup(id: UUID, to rawName: String) throws {
+        try updateTargetGroups { groups in
+            guard let index = groups.firstIndex(where: { $0.id == id }) else {
+                throw PingTopTargetGroupError.missingGroup
+            }
+            groups[index].name = try Self.uniqueTargetGroupName(rawName, in: groups, excluding: id)
+        }
+    }
+
+    func deleteTargetGroup(id: UUID) throws {
+        try updateTargetGroups { groups in
+            guard let index = groups.firstIndex(where: { $0.id == id }) else {
+                throw PingTopTargetGroupError.missingGroup
+            }
+            groups.remove(at: index)
+        }
+    }
+
+    private static func uniqueTargetGroupName(
+        _ rawName: String, in groups: [PingTopTargetGroup], excluding id: UUID? = nil
+    ) throws -> String {
+        guard let name = PingTopTargetGroupStorage.normalizedName(rawName) else {
+            throw PingTopTargetGroupError.invalidName
+        }
+        guard name.utf8.count <= PingTopTargetGroupStorage.maxBytes else {
+            throw PingTopTargetGroupError.storageCapacityExceeded
+        }
+        let nameKey = name.lowercased()
+        guard !groups.contains(where: { $0.id != id && $0.name.lowercased() == nameKey }) else {
+            throw PingTopTargetGroupError.duplicateName
+        }
+        return name
+    }
+
+    private func updateTargetGroups(
+        replacing damagedRevision: PingTopTargetGroupStorage.DamagedRevision? = nil,
+        _ edit: (inout [PingTopTargetGroup]) throws -> Void
+    ) throws {
+        var latest: PingTopTargetGroupStorage.Snapshot?
+        defer {
+            if let latest { targetGroupSnapshot = latest }
+        }
+
+        let groups = try targetGroupStorage.update { snapshot in
+            latest = snapshot
+            var groups: [PingTopTargetGroup]
+            switch snapshot {
+            case .groups(let current):
+                guard damagedRevision == nil else { throw PingTopTargetGroupError.storageChanged }
+                groups = current
+            case .unreadable(let revision):
+                guard let damagedRevision else { throw PingTopTargetGroupError.unreadableStorage }
+                guard damagedRevision == revision else { throw PingTopTargetGroupError.storageChanged }
+                groups = []
+            }
+            try edit(&groups)
+            return groups
+        }
+        latest = .groups(groups)
     }
 
     // MARK: - Target Management

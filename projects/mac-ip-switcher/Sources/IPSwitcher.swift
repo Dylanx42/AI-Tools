@@ -771,20 +771,21 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             else {
                 bench.timeline.stringValue = "\(heading)\n\n系统配置　\(data.configurationWithPreset)\n接口状态　\(data.runtime)\nIPv4 默认出口　\(data.exit)"
             }
-            bench.showNote(draft && report?.plan.needsWiFiConfirmation == true ? ChangePlan.wifiImpact : data.routeResult)
+            bench.showNote(draft && report?.plan.needsWiFiConfirmation == true
+                           ? "应用后可能中断联网，可从网络配置恢复。" : data.routeResult)
             let times = data.events.map { "\($0.time.formatted(date: .omitted, time: .standard))  \($0.phase.rawValue)" }
             bench.detailText.stringValue += "\n" + times.joined(separator: "　")
             bench.detailText.stringValue += "\n操作 \(data.id.uuidString) · \(data.date.formatted())\n原配置　\(data.original)"
             let reviewTitle = screen == .history ? "最近一次结果" : (data.restoring ? "恢复方案" : draft ? "变更预览" : "变更方案")
             let action = draft ? (data.probe ? "验证授权" : "确认并授权")
                 : (busy ? phase : (canOfferResultRestore ? "预览恢复" : "新建方案"))
-            bench.state(editing: false, busy: busy, primary: action, back: draft, review: reviewTitle, showsTimeline: !draft)
+            bench.state(editing: false, busy: busy, primary: action, back: draft, review: reviewTitle,
+                        showsTimeline: !draft, canAdjust: draft && !data.probe && !data.restoring)
         } else {
             bench.targetText.stringValue = ""; bench.timeline.stringValue = ""; bench.preview.stringValue = ""
             bench.showNote("")
             bench.state(editing: false, busy: false, primary: "新建方案", back: false, review: "暂无历史结果")
         }
-        bench.adjust.isHidden = !(screen == .operation && report?.phase == .draft && report?.plan.probe == false && report?.plan.restoring == false)
         bench.copyButton.title = screen == .editor ? "复制当前参数" : "复制诊断摘要"
         bench.refreshButton.isEnabled = !busy
         bench.history.isEnabled = !busy && archived != nil
