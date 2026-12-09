@@ -62,6 +62,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     let quick = QuickEntry()
     let popover = NSPopover()
     private var quickChanges: AnyCancellable?
+    private var quickOutsideLocal: Any?
+    private var quickOutsideGlobal: Any?
     private var quickUpdateQueued = false
     private var readingCatalog = false
     private(set) var catalog: [Service] = []
@@ -246,6 +248,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopQuickDismissalTracking()
         bench.pingTopStore.stop()
         bench.pingTopStore.cancelCIDRScan()
         bench.mtrStore.stop()
@@ -261,6 +264,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         status.button?.toolTip = "IP 快捷设置 \(RunningBuild.version)\n\(RunningBuild.path)"
         popover.behavior = .transient
         popover.contentViewController = quick
+        NotificationCenter.default.addObserver(self, selector: #selector(quickPopoverClosed(_:)),
+            name: NSPopover.didCloseNotification, object: popover)
         updateBadge()
     }
     func configure() {
@@ -358,7 +363,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
 
     @objc private func activated(_ note: Notification) {
         let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-        if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier && !Self.isAuthAgent(app) {
+        if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier, !Self.isAuthAgent(app) {
+            if popover.isShown { popover.performClose(nil) }
             bench.focus.relinquish()
         }
     }
@@ -463,7 +469,42 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         if let button = status?.button {
             popover.contentSize = quick.preferredContentSize
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            if popover.isShown { trackQuickDismissal() }
         }
+    }
+
+    static func quickClickIsOutside(_ window: NSWindow?, panel: NSWindow?, anchor: NSWindow?) -> Bool {
+        guard let panel else { return false }
+        var candidate = window
+        while let current = candidate {
+            if current === panel || current === anchor { return false }
+            candidate = current.parent
+        }
+        return true
+    }
+
+    private func trackQuickDismissal() {
+        stopQuickDismissalTracking()
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        quickOutsideLocal = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+            if let self, self.popover.isShown,
+               Self.quickClickIsOutside(event.window, panel: self.quick.view.window, anchor: self.status?.button?.window) {
+                self.popover.performClose(nil)
+            }
+            return event
+        }
+        quickOutsideGlobal = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
+            if let self, self.popover.isShown { self.popover.performClose(nil) }
+        }
+    }
+
+    @objc private func quickPopoverClosed(_ note: Notification) { stopQuickDismissalTracking() }
+
+    private func stopQuickDismissalTracking() {
+        if let quickOutsideLocal { NSEvent.removeMonitor(quickOutsideLocal) }
+        if let quickOutsideGlobal { NSEvent.removeMonitor(quickOutsideGlobal) }
+        quickOutsideLocal = nil
+        quickOutsideGlobal = nil
     }
     func openWorkbench(tab: Int? = nil) {
         popover.performClose(nil)
@@ -689,7 +730,11 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     private func update() {
         let busy = monitor.busy
         let saved = selected.map(ordered) ?? []
-        quick.update(selected, presets: busy ? [] : saved, matchingPreset: selected.flatMap(currentPreset),
+        // Report live Wi-Fi independently of the configuration editor's selected interface.
+        let wifi = catalog.first {
+            $0.isWiFi && $0.device != selected?.device && $0.runningIPv4 != nil
+        }
+        quick.update(selected, wifiService: wifi, presets: busy ? [] : saved, matchingPreset: selected.flatMap(currentPreset),
                      unread: unread, canRestore: !busy && canRestore(selected))
         updateQuickOverview()
         bench.setCatalog(catalog, selected: selected, saved: saved)

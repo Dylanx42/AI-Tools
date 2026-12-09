@@ -746,7 +746,9 @@ final class MTRStore: ObservableObject {
     ) async throws -> (hops: [MTRHopItem], issue: String?) {
         guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
         let args = probe.arguments(target: targetIP, interface: interface)
-        phaseDescription = "阶段 1/2：正在以 \(probe.rawValue) 发现逐跳路由…"
+        phaseDescription = probe == .udp
+            ? "阶段 1/2：ICMP 证据不足，正在复核 UDP 跳点…"
+            : "阶段 1/2：正在以 ICMP 发现逐跳路由…"
         samplingCommand = ([MTRTraceProbe.executable] + args).joined(separator: " ")
         hops = []
 
@@ -831,6 +833,9 @@ final class MTRStore: ObservableObject {
             }
         }
         guard activeRunID == runID, !Task.isCancelled else { throw CancellationError() }
+        if !discovered.contains(where: { $0.ip != nil }) {
+            traceIssues.append("ICMP / UDP 均未发现有应答的跳点；不能据此判断网页或 TCP 443 不通。")
+        }
         samplingCommand = ([MTRTraceProbe.executable] + selectedProbe.arguments(target: targetIP, interface: interface))
             .joined(separator: " ")
         return (discovered, traceIssues)

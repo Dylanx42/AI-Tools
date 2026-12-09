@@ -14,6 +14,8 @@ import Combine
     private let noWireIP = label("暂无 IPv4", color: WorkbenchPalette.secondary)
     private let configuredWireIP = NSButton()
     private let wirePreset = label("")
+    private let wifiIP = NSButton()
+    private var wifiRow: NSStackView!
     private var wireRuntimeRow: NSStackView!
     private var wireConfiguredRow: NSStackView!
     private var wirePresetRow: NSStackView!
@@ -55,6 +57,8 @@ import Combine
         let serviceKey: String?
         let wireName: String
         let isWiFi: Bool
+        let independentWiFiDevice: String?
+        let independentWiFiAddress: String?
         let runningIP: String?
         let configuredIP: String?
         let runtimeText: String?
@@ -155,12 +159,16 @@ import Combine
         }
         configureCopyButton(wireIP)
         configureCopyButton(configuredWireIP)
+        configureCopyButton(wifiIP)
+        wifiRow = networkRow("无线 IPv4", value: wifiIP)
+        wifiRow.isHidden = true
         wireRuntimeRow = networkRow("运行地址", value: NSStackView(views: [wireIP, noWireIP]))
         wireConfiguredRow = networkRow("已配置 IPv4 · 未生效", value: configuredWireIP)
         wirePresetRow = networkRow("匹配预设", value: wirePreset)
         addRow(card([
             networkRow("默认出口", value: exit),
             tunnelRow,
+            wifiRow,
             networkRow("有线网卡", value: wireName, label: wireTitle),
             wireRuntimeRow,
             wireConfiguredRow,
@@ -246,10 +254,13 @@ import Combine
         updateSize()
     }
 
-    func update(_ service: Service?, presets: [Preset], matchingPreset: String? = nil, unread: Bool, canRestore: Bool) {
+    func update(_ service: Service?, wifiService: Service? = nil, presets: [Preset], matchingPreset: String? = nil, unread: Bool, canRestore: Bool) {
         _ = view
         let display = Configuration(serviceKey: service?.recoveryKey, wireName: service.map { "\($0.device) · \($0.name)" } ?? "未选择",
-                                    isWiFi: service?.isWiFi == true, runningIP: service?.runningIPv4?.address, configuredIP: service?.pendingStaticIPv4?.address,
+                                    isWiFi: service?.isWiFi == true,
+                                    independentWiFiDevice: wifiService?.device,
+                                    independentWiFiAddress: wifiService?.runningIPv4?.address,
+                                    runningIP: service?.runningIPv4?.address, configuredIP: service?.pendingStaticIPv4?.address,
                                     runtimeText: service?.runtimeIPv4Text, presetName: matchingPreset, presets: Array(presets.prefix(2)),
                                     unread: unread, canRestore: canRestore)
         guard configuration != display else { return }
@@ -292,6 +303,12 @@ import Combine
             openButton.title = unread ? "\(WorkbenchTab.network.title) · 有新结果" : WorkbenchTab.network.title
         }
         configuration = display
+        if let device = display.independentWiFiDevice, let address = display.independentWiFiAddress {
+            setCopyTitle(wifiIP, text: "\(device)  \(address)", address: address)
+            wifiRow.isHidden = false
+        } else {
+            wifiRow.isHidden = true
+        }
         updateSize()
     }
 
@@ -301,6 +318,7 @@ import Combine
             for button in tunnelButtons.values { button.isEnabled = !context.isRefreshing }
         }
         _ = view
+        wifiIP.isEnabled = !loadingServices
         let next = context.interfaces.compactMap(Tunnel.init)
             .sorted { $0.device.localizedStandardCompare($1.device) == .orderedAscending }
         let exitLabel: String
@@ -452,6 +470,7 @@ import Combine
         let address: String?
         if sender === wireIP { address = configuration?.runningIP }
         else if sender === configuredWireIP { address = configuration?.configuredIP }
+        else if sender === wifiIP { address = configuration?.independentWiFiAddress }
         else { address = tunnels.first { $0.device == sender.identifier?.rawValue }?.address }
         if let address { copyIPv4(address) }
     }

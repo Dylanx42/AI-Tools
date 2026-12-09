@@ -75,6 +75,29 @@ private func verifyQuickEntry() {
     button("192.0.2.30")!.performClick(nil)
     button("utun8  198.51.100.7")!.performClick(nil)
     precondition(copied == ["192.0.2.30", "198.51.100.7"])
+    let wifi = Service(locationID: wire.locationID, id: "quick-wifi", name: "Wi-Fi", device: "en0",
+                       enabled: true, ipv4Enabled: true,
+                       config: IPv4Configuration(values: ["ConfigMethod": "DHCP"]),
+                       current: IPv4Configuration(values: ["ConfigMethod": "Manual", "Addresses": ["203.0.113.9"],
+                                                          "SubnetMasks": ["255.255.255.0"]]),
+                       isWiFi: true, isEthernet: false)
+    app.setCatalog([wire, wifi])
+    precondition(app.selected?.id == wire.id && labels().contains("无线 IPv4"))
+    button("en0  203.0.113.9")!.performClick(nil)
+    precondition(copied.last == "203.0.113.9")
+    app.setCatalog([wire])
+    precondition(button("en0  203.0.113.9") == nil && !labels().contains("无线 IPv4"))
+
+    let panel = NSWindow(), statusWindow = NSWindow(), outside = NSWindow(), child = NSWindow()
+    panel.addChildWindow(child, ordered: .above)
+    precondition(!AppDelegate.quickClickIsOutside(panel, panel: panel, anchor: statusWindow))
+    precondition(!AppDelegate.quickClickIsOutside(child, panel: panel, anchor: statusWindow))
+    precondition(!AppDelegate.quickClickIsOutside(statusWindow, panel: panel, anchor: statusWindow))
+    precondition(AppDelegate.quickClickIsOutside(outside, panel: panel, anchor: statusWindow))
+    precondition(AppDelegate.quickClickIsOutside(nil, panel: panel, anchor: statusWindow))
+    precondition(!AppDelegate.quickClickIsOutside(outside, panel: nil, anchor: statusWindow))
+    panel.removeChildWindow(child)
+
     var unplugged = wire
     unplugged.linkActive = false
     app.setCatalog([unplugged])

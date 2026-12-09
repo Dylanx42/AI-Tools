@@ -251,13 +251,11 @@ import Security
     await waitFor("route ownership not shown") { bench.routeUndo.isEnabled }
     precondition(bench.timeline.stringValue.contains("系统配置") && bench.timeline.stringValue.contains("接口状态"))
     let content = window.contentView!
-    if let output {
-        try capture(content, at: output.appendingPathComponent("工作台-结果.png"))
-        window.appearance = NSAppearance(named: .darkAqua)
-        window.setContentSize(window.contentMinSize)
-        content.layoutSubtreeIfNeeded()
-        try capture(content, at: output.appendingPathComponent("工作台-最小宽度-深色.png"))
-    }
+    if let output { try capture(content, at: output.appendingPathComponent("工作台-结果.png")) }
+    window.appearance = NSAppearance(named: .darkAqua)
+    window.setContentSize(window.contentMinSize)
+    verifyMinimumWorkbenchNavigation(window)
+    if let output { try capture(content, at: output.appendingPathComponent("工作台-最小宽度-深色.png")) }
     for control in [bench.primary, bench.secondary, bench.adjust] where !control.isHidden {
         precondition(content.bounds.contains(control.convert(control.bounds, to: content)), "footer clipped")
         precondition(!control.title.isEmpty && control.fittingSize.width <= control.bounds.width+1)
