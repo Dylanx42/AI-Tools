@@ -14,11 +14,13 @@ struct ReturnFocus {
 }
 
 @MainActor final class Workbench: NSObject, NSWindowDelegate {
-    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
-                          styleMask: [.titled, .closable, .resizable, .miniaturizable], backing: .buffered, defer: false)
+    let window: NSWindow = WorkbenchWindow(contentRect: NSRect(x: 0, y: 0, width: 1080, height: 720),
+                                           styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                                           backing: .buffered, defer: false)
     let refreshButton = NSButton()
     var refresh: () -> Void = {}
     let devices = NSPopUpButton()
+    private let sendTo = NSPopUpButton(frame: .zero, pullsDown: true)
     let presets = NSStackView()
     let mode = NSSegmentedControl(labels: ["手动", "DHCP"], trackingMode: .selectOne, target: nil, action: nil)
     let address = NSTextField(), mask = NSTextField(), gateway = NSTextField(), saveName = NSTextField()
@@ -27,8 +29,12 @@ struct ReturnFocus {
     let targetText = NSTextField(wrappingLabelWithString: "")
     private var editor: NSStackView!
     private var manualFields: NSStackView!
+    private let wifiScope = NSTextField(wrappingLabelWithString: "此 IPv4 配置属于当前网络位置的 Wi-Fi 服务，切换热点后可能继续沿用。")
     private var routeEditorCard: NSView!
     private var showsRouteEditor = true
+    private lazy var reviewActions = column(spacing: 0)
+    private lazy var footer = makeFooter()
+    private let reviewBar = WorkbenchSurface(fill: WorkbenchPalette.paper)
     private var review: NSView!
     private var reviewFields: NSStackView!
     private let reviewHeading = NSTextField(labelWithString: "")
@@ -158,11 +164,7 @@ struct ReturnFocus {
         }
 
         window.initialFirstResponder = devices
-        let order: [NSView] = [devices, newButton, history, restoreButton, routeUndo, refreshButton,
-                               mode, address, mask, gateway, saveName, destination, nextHop,
-                               details, probeButton, copyButton, deleteButton, adjust, secondary, primary]
-        for (view, next) in zip(order, order.dropFirst()) { view.nextKeyView = next }
-        primary.nextKeyView = devices
+        rebuildNetworkKeyLoop()
         window.center()
 
         installKeyboardMonitor()
@@ -178,22 +180,26 @@ struct ReturnFocus {
     private func makeNetworkTab() -> NSView {
         let tab = NSView()
         let left = WorkbenchSurface(fill: WorkbenchPalette.sidebar)
-        let commands = WorkbenchSurface(fill: WorkbenchPalette.paper)
         let divider = WorkbenchSurface(fill: WorkbenchPalette.border)
         let footerLine = WorkbenchSurface(fill: WorkbenchPalette.border)
         let sidebar = scrollColumn(makeSidebar(), margin: 14)
-        let body = scrollColumn(makeNetworkForm(), margin: 22, limit: 620)
-        let footer = makeFooter()
+        let margin: CGFloat = 22
+        let formWidth: CGFloat = 720
+        let body = scrollColumn(makeNetworkForm(), margin: margin, limit: formWidth)
+        let main = column(spacing: 0)
+        main.addFullWidth(body)
+        main.addFullWidth(reviewBar)
+        reviewBar.isHidden = true
 
-        for view in [left, divider, body, commands] {
+        for view in [left, divider, main] {
             view.translatesAutoresizingMaskIntoConstraints = false
             tab.addSubview(view)
         }
         left.addSubview(sidebar)
-        commands.addSubview(footerLine)
-        commands.addSubview(footer)
-        for view in [sidebar, footerLine, footer] { view.translatesAutoresizingMaskIntoConstraints = false }
-        constrainColumn(footer, in: commands, margin: 22, limit: 620)
+        reviewBar.addSubview(footerLine)
+        reviewBar.addSubview(reviewActions)
+        for view in [sidebar, footerLine, reviewActions] { view.translatesAutoresizingMaskIntoConstraints = false }
+        constrainColumn(reviewActions, in: reviewBar, margin: margin, limit: formWidth)
         NSLayoutConstraint.activate([
             left.leadingAnchor.constraint(equalTo: tab.leadingAnchor),
             left.topAnchor.constraint(equalTo: tab.topAnchor),
@@ -207,19 +213,16 @@ struct ReturnFocus {
             divider.topAnchor.constraint(equalTo: tab.topAnchor),
             divider.bottomAnchor.constraint(equalTo: tab.bottomAnchor),
             divider.widthAnchor.constraint(equalToConstant: 1),
-            body.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
-            body.trailingAnchor.constraint(equalTo: tab.trailingAnchor),
-            body.topAnchor.constraint(equalTo: tab.topAnchor),
-            body.bottomAnchor.constraint(equalTo: commands.topAnchor),
-            commands.leadingAnchor.constraint(equalTo: body.leadingAnchor),
-            commands.trailingAnchor.constraint(equalTo: body.trailingAnchor),
-            commands.bottomAnchor.constraint(equalTo: tab.bottomAnchor),
-            footerLine.leadingAnchor.constraint(equalTo: commands.leadingAnchor),
-            footerLine.trailingAnchor.constraint(equalTo: commands.trailingAnchor),
-            footerLine.topAnchor.constraint(equalTo: commands.topAnchor),
+            main.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+            main.trailingAnchor.constraint(equalTo: tab.trailingAnchor),
+            main.topAnchor.constraint(equalTo: tab.topAnchor),
+            main.bottomAnchor.constraint(equalTo: tab.bottomAnchor),
+            footerLine.leadingAnchor.constraint(equalTo: reviewBar.leadingAnchor),
+            footerLine.trailingAnchor.constraint(equalTo: reviewBar.trailingAnchor),
+            footerLine.topAnchor.constraint(equalTo: reviewBar.topAnchor),
             footerLine.heightAnchor.constraint(equalToConstant: 1),
-            footer.topAnchor.constraint(equalTo: footerLine.bottomAnchor, constant: 9),
-            footer.bottomAnchor.constraint(equalTo: commands.bottomAnchor, constant: -10)
+            reviewActions.topAnchor.constraint(equalTo: footerLine.bottomAnchor, constant: 9),
+            reviewActions.bottomAnchor.constraint(equalTo: reviewBar.bottomAnchor, constant: -10)
         ])
         return tab
     }
@@ -266,7 +269,6 @@ struct ReturnFocus {
         let heading = workbenchHeading(WorkbenchTab.network.title)
         configure(refreshButton, "刷新", #selector(refreshClick), icon: "arrow.clockwise", quiet: true)
         refreshButton.toolTip = "刷新接口与路由状态"
-        let sendTo = NSPopUpButton(frame: .zero, pullsDown: true)
         sendTo.addItem(withTitle: "发送到…")
         sendTo.controlSize = .small
         sendTo.toolTip = "将目的地址、网关或下一跳送至诊断"
@@ -292,6 +294,13 @@ struct ReturnFocus {
         mode.setAccessibilityLabel("IPv4 配置方式")
         let modeRow = NSStackView(views: [sectionTitle("IPv4 配置"), NSView(), mode])
         modeRow.alignment = .centerY
+        wifiScope.font = .systemFont(ofSize: 12, weight: .medium)
+        wifiScope.textColor = WorkbenchPalette.secondary
+        wifiScope.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        wifiScope.isHidden = true
+        let modeSection = column(spacing: 6)
+        modeSection.addFullWidth(modeRow)
+        modeSection.addFullWidth(wifiScope)
         manualFields = column(spacing: 12)
         manualFields.addFullWidth(fieldPair(
             field("IP 地址", address, "IPv4"),
@@ -302,7 +311,7 @@ struct ReturnFocus {
             field("保存为预设（可选）", saveName, "预设名称", monospaced: false)
         ))
         let ipv4 = column(spacing: 12)
-        ipv4.addFullWidth(modeRow)
+        ipv4.addFullWidth(modeSection)
         ipv4.addFullWidth(manualFields)
 
         let route = column(spacing: 12)
@@ -317,6 +326,7 @@ struct ReturnFocus {
         editor.addFullWidth(card(ipv4))
         routeEditorCard = card(route)
         editor.addFullWidth(routeEditorCard)
+        editor.addFullWidth(footer)
         body.addFullWidth(editor)
 
         reviewHeading.font = .systemFont(ofSize: 14, weight: .semibold)
@@ -457,10 +467,15 @@ struct ReturnFocus {
         let useAvailableWidth = column.widthAnchor.constraint(equalTo: container.widthAnchor, constant: -2 * margin)
         if let limit {
             useAvailableWidth.priority = .dragThatCannotResizeWindow
-            column.widthAnchor.constraint(lessThanOrEqualToConstant: limit).isActive = true
-            column.leadingAnchor.constraint(greaterThanOrEqualTo: container.leadingAnchor, constant: margin).isActive = true
+            NSLayoutConstraint.activate([
+                column.widthAnchor.constraint(lessThanOrEqualToConstant: limit),
+                column.trailingAnchor.constraint(lessThanOrEqualTo: container.trailingAnchor, constant: -margin)
+            ])
         }
-        NSLayoutConstraint.activate([column.centerXAnchor.constraint(equalTo: container.centerXAnchor), useAvailableWidth])
+        NSLayoutConstraint.activate([
+            column.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: margin),
+            useAvailableWidth
+        ])
     }
 
     private func scrollColumn(_ content: NSStackView, margin: CGFloat, limit: CGFloat? = nil) -> NSScrollView {
@@ -600,6 +615,68 @@ struct ReturnFocus {
 
     private var acceptsInputShortcuts: Bool {
         NSApp.keyWindow === window && window.attachedSheet == nil
+    }
+
+    private var isReviewDraft: Bool { !review.isHidden && !secondary.isHidden }
+
+    private var networkKeyOrder: [NSControl] {
+        let sidebar = [devices] + presets.arrangedSubviews.compactMap { $0 as? NSControl }
+        let tools: [NSControl] = [newButton, history, restoreButton, routeUndo, refreshButton, sendTo]
+        let detailsControls: [NSControl] = [details, probeButton, copyButton, deleteButton]
+        let actions: [NSControl] = [adjust, secondary, primary]
+        let form = editor.isHidden ? detailsControls + actions : fields + actions + detailsControls
+        return sidebar + tools + form
+    }
+
+    private func rebuildNetworkKeyLoop() {
+        let order = networkKeyOrder
+        for (view, next) in zip(order, order.dropFirst() + order.prefix(1)) {
+            view.nextKeyView = next
+        }
+    }
+
+    private func canFocus(_ control: NSControl) -> Bool {
+        control.window === window && !control.isHiddenOrHasHiddenAncestor
+            && control.isEnabled && control.acceptsFirstResponder
+    }
+
+    @discardableResult
+    private func focusNetworkControl(_ control: NSControl) -> Bool {
+        guard canFocus(control), window.makeFirstResponder(control) else { return false }
+        window.contentView?.layoutSubtreeIfNeeded()
+        control.scrollToVisible(control.bounds)
+        return true
+    }
+
+    fileprivate func handleNetworkKey(_ event: NSEvent) -> Bool {
+        guard selectedTabIndex == WorkbenchTab.network.rawValue,
+              window.attachedSheet == nil, NSApp.modalWindow == nil,
+              let key = event.charactersIgnoringModifiers else { return false }
+        let responder = window.firstResponder
+        if let view = responder as? NSView, !view.isDescendant(of: tabViews[WorkbenchTab.network.rawValue]) {
+            return false
+        }
+
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        let isDraftReturn = isReviewDraft && (key == "\r" || key == "\u{3}")
+        if flags.isEmpty && (key == " " || isDraftReturn) {
+            if let button = responder as? NSButton, canFocus(button),
+               (isDraftReturn ? [adjust, secondary, primary].contains(button) : networkKeyOrder.contains(button)) {
+                if !event.isARepeat { button.performClick(nil) }
+                return true
+            }
+            return isDraftReturn
+        }
+        guard flags.subtracting(.shift).isEmpty, key == "\t" || key == "\u{19}",
+              (responder as? NSTextView)?.hasMarkedText() != true else { return false }
+        // Keep the network actions reachable with the system's text-field-only Tab setting.
+        let order = networkKeyOrder.filter(canFocus)
+        guard !order.isEmpty else { return false }
+        let current = order.firstIndex { $0 === responder || $0.currentEditor().map { $0 === responder } == true }
+        let backwards = flags.contains(.shift) || key == "\u{19}"
+        let step = backwards ? -1 : 1
+        let next = current.map { ($0 + step + order.count) % order.count } ?? (backwards ? order.count - 1 : 0)
+        return focusNetworkControl(order[next])
     }
 
     var focusedTextEditor: NSTextView? {
@@ -833,11 +910,14 @@ struct ReturnFocus {
             button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
             presets.addFullWidth(button)
         }
+        rebuildNetworkKeyLoop()
     }
 
     func showCurrent(_ service: Service?, matchingPreset: String?) {
-        showsRouteEditor = service?.isWiFi != true
+        let isWiFi = service?.isWiFi == true
+        showsRouteEditor = !isWiFi
         routeEditorCard.isHidden = !showsRouteEditor
+        wifiScope.isHidden = !isWiFi
         modeChanged()
         guard let service else {
             current.stringValue = "请选择有线网卡或 Wi-Fi。"
@@ -856,12 +936,21 @@ struct ReturnFocus {
     }
 
     func state(editing: Bool, busy: Bool, primary title: String, back: Bool,
-               review reviewTitle: String? = nil, showsTimeline: Bool = false) {
+               review reviewTitle: String? = nil, showsTimeline: Bool = false, canAdjust: Bool = false) {
+        let isReview = reviewTitle != nil
+        let phaseChanged = editor.isHidden != isReview
+        let draftChanged = isReviewDraft != (isReview && back)
+        let actionsChanged = secondary.isHidden == back || adjust.isHidden == canAdjust
+        let finishedInForeground = isReview && !back && !busy && !primary.isEnabled
+            && window.isKeyWindow && (window.firstResponder == nil || window.firstResponder === window)
+        let moveFocus = selectedTabIndex == WorkbenchTab.network.rawValue
+            && (phaseChanged || actionsChanged || finishedInForeground)
+        if moveFocus { window.makeFirstResponder(nil) }
+
         editable = editing
         fields.forEach { $0.isEnabled = editing }
-        let phaseChanged = editor.isHidden != (reviewTitle != nil)
-        editor.isHidden = reviewTitle != nil
-        review.isHidden = reviewTitle == nil
+        editor.isHidden = isReview
+        review.isHidden = !isReview
         reviewHeading.stringValue = reviewTitle ?? ""
         reviewFields.isHidden = targetText.stringValue.isEmpty && preview.stringValue.isEmpty
         timelineCard.isHidden = !showsTimeline
@@ -870,8 +959,24 @@ struct ReturnFocus {
         for case let b as NSButton in presets.arrangedSubviews { b.isEnabled = !busy }
         [newButton, probeButton, deleteButton, history].forEach { $0.isEnabled = !busy }
         primary.title = title; primary.isEnabled = !busy
+        primary.keyEquivalent = isReview && back ? "" : "\r"
+        adjust.isHidden = !canAdjust
         secondary.isHidden = !back
-        if phaseChanged { current.enclosingScrollView?.documentView?.scroll(.zero) }
+        if phaseChanged {
+            footer.removeFromSuperview()
+            reviewBar.isHidden = !isReview
+            (isReview ? reviewActions : editor).addFullWidth(footer)
+        }
+        if phaseChanged || actionsChanged { rebuildNetworkKeyLoop() }
+        if phaseChanged || draftChanged {
+            window.contentView?.layoutSubtreeIfNeeded()
+            current.enclosingScrollView?.documentView?.scroll(.zero)
+        }
+        if moveFocus {
+            if back { focusNetworkControl(canAdjust ? adjust : secondary) }
+            else if !isReview { focusNetworkControl(mode) }
+            else if !busy { focusNetworkControl(primary) }
+        }
     }
 
     func showNote(_ text: String) {
@@ -909,7 +1014,7 @@ struct ReturnFocus {
     @objc private func selectDevice() { if serviceKeys.indices.contains(devices.indexOfSelectedItem) { onDevice(serviceKeys[devices.indexOfSelectedItem]) } }
     @objc private func toggleDetails() { advanced.isHidden = details.state != .on }
     @objc private func primaryClick() {
-        if window.makeFirstResponder(nil) { action() }
+        if isReviewDraft || window.makeFirstResponder(nil) { action() }
     }
     @objc private func reviseClick() { revise() }
     @objc private func backClick() { back() }
@@ -923,3 +1028,10 @@ struct ReturnFocus {
 }
 
 private final class FlippedView: NSView { override var isFlipped: Bool { true } }
+
+private final class WorkbenchWindow: NSWindow {
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, (delegate as? Workbench)?.handleNetworkKey(event) == true { return }
+        super.sendEvent(event)
+    }
+}

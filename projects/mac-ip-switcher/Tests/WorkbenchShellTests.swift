@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 
 @MainActor
 func runWorkbenchShellTests() {
@@ -364,29 +365,254 @@ private func containsVisibleLabel(_ text: String, in view: NSView) -> Bool {
 }
 
 @MainActor
-func checkShellLayouts(_ bench: Workbench, output: URL) throws {
+private func verifyNetworkKeyboard(wire: Service, wifi: Service, saved: Preset, fixture: Fixture) {
+    let app = AppDelegate()
+    let suite = "local.ip-switcher.layout.keyboard." + UUID().uuidString
+    app.defaults = UserDefaults(suiteName: suite)!
+    defer { app.defaults.removePersistentDomain(forName: suite) }
+    app.presets = [saved]
+    app.listServices = { [wire, wifi] }
+    app.monitor = SwitchMonitor(authorize: { _ in fatalError("键盘测试不应请求系统授权") },
+                                ledger: fixture.ledger, route: { .unknown })
+    var wifiConfirmations = 0
+    app.confirmWiFiChange = { _ in wifiConfirmations += 1; return false }
+    app.configure()
+    app.setCatalog(app.listServices())
+
+    let bench = app.bench
     let window = bench.window
     let root = window.contentView!
-    let previousSize = root.bounds.size
-    let previousAppearance = window.appearance
-    defer {
-        window.setContentSize(previousSize)
-        window.appearance = previousAppearance
+    let clip = bench.current.enclosingScrollView!.contentView
+    window.setContentSize(window.contentMinSize)
+    precondition(!window.isVisible && !window.isKeyWindow && root.bounds.size == window.contentMinSize)
+
+    func key(_ text: String, _ code: Int, shift: Bool = false, repeatKey: Bool = false) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? .shift : [],
+                                     timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                     characters: text, charactersIgnoringModifiers: shift ? "\t" : text,
+                                     isARepeat: repeatKey, keyCode: UInt16(code))!
+        window.sendEvent(event)
     }
-    let previews: [(String, NSSize, NSAppearance.Name)] = [
-        ("有线表单-窄窗-浅色.png", window.contentMinSize, .aqua),
-        ("有线表单-窄窗-深色.png", window.contentMinSize, .darkAqua),
-        ("有线表单-宽窗-深色.png", NSSize(width: 1320, height: 720), .darkAqua)
-    ]
-    for (filename, size, appearance) in previews {
-        window.setContentSize(size)
-        window.appearance = NSAppearance(named: appearance)
+    func expectFocus(_ control: NSControl) {
+        let responder = window.firstResponder
+        let name = control.accessibilityLabel() ?? (control as? NSButton)?.title ?? String(describing: type(of: control))
+        precondition(responder === control || control.currentEditor().map { $0 === responder } == true,
+                     "应聚焦 \(name)，实际为 \(String(describing: responder))")
+        let viewport = control.enclosingScrollView?.contentView ?? root
+        precondition(control.window === window && control.isEnabled && !control.isHiddenOrHasHiddenAncestor
+                     && viewport.bounds.insetBy(dx: -1, dy: -1).contains(control.convert(control.bounds, to: viewport)),
+                     "键盘聚焦后应完整显示 \(name)")
+    }
+    func tab(_ control: NSControl, backwards: Bool = false) {
+        key(backwards ? "\u{19}" : "\t", kVK_Tab, shift: backwards)
+        expectFocus(control)
+    }
+
+    let preset = bench.presets.arrangedSubviews.first as! NSButton
+    let sendTo = bench.refreshButton.superview!.subviews.first { $0 is NSPopUpButton } as! NSPopUpButton
+    let manual: [NSControl] = [bench.address, bench.mask, bench.gateway, bench.saveName]
+    let wiredFields = manual + [bench.destination, bench.nextHop]
+    bench.fill(fixture.manual)
+    bench.current.stringValue += String(repeating: "\n离线网卡状态", count: 12)
+    root.layoutSubtreeIfNeeded()
+    precondition(!clip.bounds.intersects(bench.primary.convert(bench.primary.bounds, to: clip)))
+    precondition(window.makeFirstResponder(bench.devices))
+    let editorOrder = [preset, bench.newButton, bench.refreshButton, sendTo, bench.mode] + wiredFields + [bench.primary]
+    for control in editorOrder { tab(control) }
+    let previewOffset = clip.bounds.minY
+    precondition(previewOffset > 0, "Tab 到预览时应滚动表单")
+    for control in editorOrder.dropLast().reversed() { tab(control, backwards: true) }
+    precondition(clip.bounds.minY < previewOffset, "Shift-Tab 返回上方输入时应向上滚动")
+    for control in editorOrder.dropFirst() { tab(control) }
+    tab(bench.details)
+    tab(bench.devices)
+    tab(bench.details, backwards: true)
+    key(" ", kVK_Space)
+    precondition(bench.details.state == .on)
+    bench.detailText.stringValue = String(repeating: "离线测试状态\n", count: 32)
+    tab(bench.probeButton)
+    tab(bench.copyButton)
+    tab(bench.probeButton, backwards: true)
+    tab(bench.details, backwards: true)
+    tab(bench.primary, backwards: true)
+
+    key(" ", kVK_Space)
+    guard let firstDraft = app.monitor.report, firstDraft.phase == .draft else { fatalError("预览应生成草稿") }
+    expectFocus(bench.adjust)
+    precondition(clip.bounds.minY <= 1)
+    tab(bench.copyButton, backwards: true)
+    precondition(clip.bounds.minY > 0, "Shift-Tab 应滚到固定操作栏之前的详细信息")
+    key("\r", kVK_Return)
+    precondition(app.monitor.report?.id == firstDraft.id && app.monitor.report?.phase == .draft)
+    tab(bench.adjust)
+    tab(bench.secondary)
+    tab(bench.primary)
+    key("\r", kVK_Return, repeatKey: true)
+    precondition(app.monitor.report?.phase == .draft, "重复回车不能提交草稿")
+    tab(bench.devices)
+    tab(bench.primary, backwards: true)
+    tab(bench.secondary, backwards: true)
+    tab(bench.adjust, backwards: true)
+    key("\r", kVK_Return)
+
+    expectFocus(bench.mode)
+    precondition(clip.bounds.minY <= 1 && bench.address.stringValue == fixture.manual.address)
+    for control in wiredFields + [bench.primary, bench.details] { tab(control) }
+    tab(bench.primary, backwards: true)
+    key(" ", kVK_Space)
+    expectFocus(bench.adjust)
+    precondition(app.monitor.report?.phase == .draft && app.monitor.report?.id != firstDraft.id)
+    tab(bench.copyButton, backwards: true)
+    tab(bench.adjust)
+    tab(bench.secondary)
+    key("\r", kVK_Return)
+    precondition(app.monitor.report?.phase == .cancelled)
+    expectFocus(bench.primary)
+
+    bench.onDevice(wifi.recoveryKey)
+    expectFocus(bench.mode)
+    bench.fill(fixture.manual)
+    for control in manual + [bench.primary] { tab(control) }
+    key(" ", kVK_Space)
+    expectFocus(bench.adjust)
+    tab(bench.secondary)
+    tab(bench.primary)
+    key("\r", kVK_Return)
+    precondition(wifiConfirmations == 1 && app.monitor.report?.phase == .draft,
+                 "只有明确选择确认才进入 Wi-Fi 二次确认，拒绝后保留草稿")
+    expectFocus(bench.primary)
+    tab(bench.secondary, backwards: true)
+    key(" ", kVK_Space)
+    precondition(wifiConfirmations == 1 && app.monitor.report?.phase == .cancelled)
+
+    tab(bench.copyButton, backwards: true)
+    tab(bench.probeButton, backwards: true)
+    key(" ", kVK_Space)
+    precondition(app.monitor.report?.plan.probe == true && bench.adjust.isHiddenOrHasHiddenAncestor)
+    expectFocus(bench.secondary)
+    tab(bench.primary)
+    tab(bench.secondary, backwards: true)
+    key("\r", kVK_Return)
+    precondition(app.monitor.report?.phase == .cancelled && !window.isVisible)
+    print("PASS 隐藏最小窗口的实际 Tab／Shift-Tab、双向滚动、预览调整往返、键盘确认与取消")
+}
+
+@MainActor
+func checkShellLayouts(output: URL?) throws {
+    let bench = Workbench()
+    let fixture = Fixture()
+    let wire = fixture.service
+    let wifi = Service(locationID: wire.locationID, id: "wifi", name: "Wi-Fi", device: "en0",
+                       enabled: true, ipv4Enabled: true, config: fixture.original, current: fixture.original,
+                       isWiFi: true, linkActive: true)
+    let saved = Preset(serviceID: wire.id, name: "交换机维护", address: fixture.manual.address,
+                       mask: fixture.manual.mask, router: "")
+    let window = bench.window
+    let root = window.contentView!
+    let scroll = bench.current.enclosingScrollView!
+    let sidebar = bench.devices.enclosingScrollView!
+    var primaryActions = 0
+    bench.action = { primaryActions += 1 }
+    let returnKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                     timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                     characters: "\r", charactersIgnoringModifiers: "\r",
+                                     isARepeat: false, keyCode: UInt16(kVK_Return))!
+
+    func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: root) }
+
+    func verifyReturn() {
+        let count = primaryActions
+        precondition(root.performKeyEquivalent(with: returnKey) && primaryActions == count + 1,
+                     "回车应触发当前页面的主操作")
+    }
+
+    func edit(_ service: Service) {
+        bench.setCatalog([wire, wifi], selected: service, saved: service.wired ? [saved] : [])
+        bench.showCurrent(service, matchingPreset: nil)
+        bench.fill(fixture.manual)
+        bench.saveName.stringValue = service.wired ? saved.name : ""
+        bench.destination.stringValue = service.wired ? "198.51.100.0/24" : ""
+        bench.nextHop.stringValue = service.wired ? "192.0.2.1" : ""
+        bench.showNote("")
+        bench.state(editing: true, busy: false, primary: "预览方案", back: false)
+    }
+
+    func verifyEditor(lastField: NSTextField, size: NSSize) {
         root.layoutSubtreeIfNeeded()
-        precondition(root.bounds.size == size, "外壳约束改变了窗口宽度")
-        precondition((170...290).contains(bench.address.frame.width))
-        precondition(root.bounds.contains(bench.primary.convert(bench.primary.bounds, to: root)))
-        let bitmap = root.bitmapImageRepForCachingDisplay(in: root.bounds)!
-        root.cacheDisplay(in: root.bounds, to: bitmap)
-        try bitmap.representation(using: .png, properties: [:])!.write(to: output.appendingPathComponent(filename))
+        let form = frame(bench.current.superview!)
+        let sidebarContents = frame(sidebar.documentView!.subviews[0])
+        let button = frame(bench.primary)
+        let field = frame(lastField)
+        precondition(root.bounds.size == size, "外壳约束改变了窗口尺寸")
+        precondition((15...28).contains(form.minX - frame(sidebar).maxX)
+                     && abs(form.maxY - sidebarContents.maxY) <= 1,
+                     "表单应贴近侧栏，两个内容列的上沿应对齐")
+        precondition(bench.address.frame.width >= 170 && form.width <= 721)
+        if size.width > 1000 { precondition(form.width >= 680, "宽屏应让表单适度展开") }
+        precondition(bench.primary.enclosingScrollView === scroll
+                     && (8...38).contains(field.minY - button.maxY) && abs(button.maxX - form.maxX) <= 1,
+                     "预览按钮应在最后一组字段下方，并与表单右侧对齐")
+        precondition(frame(scroll.contentView).contains(button), "常规表单的预览按钮应在可视区")
+        precondition(bench.primary.keyEquivalent == "\r" && bench.address.nextKeyView === bench.mask
+                     && bench.primary.nextKeyView === bench.details, "编辑态预览按钮应排在详细信息之前")
+        verifyReturn()
     }
+
+    func save(_ filename: String) throws {
+        if let output { try capture(root, at: output.appendingPathComponent(filename)) }
+    }
+
+    let sizes: [(NSSize, String)] = [
+        (NSSize(width: 1440, height: 900), "1440x900"),
+        (window.contentMinSize, "676x520")
+    ]
+    for (size, suffix) in sizes {
+        window.setContentSize(size)
+        window.appearance = NSAppearance(named: .aqua)
+        edit(wire)
+        verifyEditor(lastField: bench.nextHop, size: size)
+        try save("有线表单-\(suffix).png")
+        edit(wifi)
+        verifyEditor(lastField: bench.saveName, size: size)
+        try save("Wi-Fi表单-\(suffix).png")
+
+        edit(wire)
+        let plan = try RouteIntent(bench.destination.stringValue, bench.nextHop.stringValue, wire)
+        bench.targetText.stringValue = fixture.manual.summary
+        bench.preview.stringValue = RouteChange.add(plan).detail
+        bench.state(editing: false, busy: false, primary: "确认并授权", back: true, review: "变更预览", canAdjust: true)
+        root.layoutSubtreeIfNeeded()
+        precondition(bench.primary.enclosingScrollView == nil && bench.preview.enclosingScrollView === scroll)
+        for button in [bench.adjust, bench.secondary, bench.primary] {
+            precondition(!button.isHiddenOrHasHiddenAncestor && root.bounds.contains(frame(button))
+                         && button.fittingSize.width <= button.bounds.width + 1, "确认页操作按钮应完整可见")
+        }
+        let count = primaryActions
+        precondition(bench.adjust.nextKeyView === bench.secondary && bench.secondary.nextKeyView === bench.primary
+                     && bench.primary.nextKeyView === bench.devices, "固定操作栏重新挂载后应完成双向焦点链")
+        precondition(!root.performKeyEquivalent(with: returnKey) && primaryActions == count,
+                     "预览页的回车只应触发已聚焦的操作")
+        try save("变更预览-\(suffix).png")
+    }
+
+    window.appearance = NSAppearance(named: .darkAqua)
+    edit(wire)
+    verifyEditor(lastField: bench.nextHop, size: window.contentMinSize)
+    try save("有线表单-676x520-深色.png")
+    bench.detailText.stringValue = String(repeating: "离线测试状态\n", count: 24)
+    bench.details.performClick(nil)
+    root.layoutSubtreeIfNeeded()
+    let document = scroll.documentView!
+    precondition(document.bounds.height > scroll.contentView.bounds.height)
+    document.scroll(NSPoint(x: 0, y: document.bounds.height - scroll.contentView.bounds.height))
+    precondition(scroll.contentView.bounds.minY > 0 && !bench.probeButton.visibleRect.isEmpty,
+                 "窄窗应能滚动到验证授权和详细信息")
+
+    bench.timeline.stringValue = "已核对\n系统配置\t\(fixture.manual.summary)"
+    bench.state(editing: false, busy: false, primary: "预览恢复", back: false, review: "最近一次结果", showsTimeline: true)
+    root.layoutSubtreeIfNeeded()
+    precondition(bench.primary.enclosingScrollView == nil && bench.timeline.enclosingScrollView === scroll
+                 && abs(scroll.contentView.bounds.minY) <= 1, "结果页应从顶部开始，恢复操作应保持可见")
+    print("PASS 网络配置宽窄布局、表单预览位置、固定确认与恢复操作、滚动及按键顺序")
+    verifyNetworkKeyboard(wire: wire, wifi: wifi, saved: saved, fixture: fixture)
 }

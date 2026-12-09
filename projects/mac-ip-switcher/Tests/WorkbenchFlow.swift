@@ -41,7 +41,7 @@ import Security
     }
 }
 
-@MainActor private func capture(_ view: NSView, at url: URL) throws {
+@MainActor func capture(_ view: NSView, at url: URL) throws {
     view.layoutSubtreeIfNeeded()
     let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
     view.cacheDisplay(in: view.bounds, to: bitmap)
@@ -142,11 +142,8 @@ import Security
     testMTRRoundInput()
     testPingTopClipboardImport()
     runWorkbenchShellTests()
-    var output: URL?
-    if let i = args.firstIndex(of: "--previews"), i+1 < args.count {
-        output = URL(fileURLWithPath: args[i+1], isDirectory: true)
-        try FileManager.default.createDirectory(at: output!, withIntermediateDirectories: true)
-    }
+    let output = try workbenchPreviewDirectory()
+    try checkShellLayouts(output: args.contains("--shell-checks") ? output : nil)
     let domain = "local.ip-switcher.test." + UUID().uuidString
     let prefs = UserDefaults(suiteName: domain)!
     let f = Fixture()
@@ -306,9 +303,16 @@ import Security
     cancelAuth = false
     bench.probe()
     precondition(app.monitor.report?.plan.probe == true)
+    if native {
+        bench.show()
+        await waitForWorkbenchKey(window, after: "提交授权验证前")
+    }
     bench.primary.performClick(nil); authGate.signal()
     await waitFor("authorization-only flow") { app.monitor.report?.phase == .verified }
     precondition(app.monitor.report?.receipt == nil && f.writes == 2 && f.mutations == 2)
+    if native {
+        precondition(window.firstResponder === bench.primary, "前台授权验证结束后应聚焦结果主按钮")
+    }
     var focus = ReturnFocus()
     focus.arm(operation, key: true)
     precondition(!focus.consume(UUID(), visible: true, foregroundAllowed: true))
@@ -333,7 +337,6 @@ import Security
         bench.destination.stringValue = "198.51.100.0/24"
         bench.nextHop.stringValue = "192.0.2.1"
         bench.loadSampleFixturesForPreview()
-        if args.contains("--shell-checks") { try checkShellLayouts(bench, output: output) }
         if native { bench.show() }
 
         let tabPreviews: [(Int, String)] = [
@@ -358,4 +361,12 @@ import Security
         window.close()
     }
     print("PASS \(native ? "visible status item → popover → key NSWindow" : "AppKit quick actions") → preset + route preview → simulated grant → one return → verified → restore, close/unread/restart, cancellation, stale callback and authorization-only path")
+}
+
+func workbenchPreviewDirectory() throws -> URL? {
+    let args = CommandLine.arguments
+    guard let index = args.firstIndex(of: "--previews"), args.indices.contains(index + 1) else { return nil }
+    let directory = URL(fileURLWithPath: args[index + 1], isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    return directory
 }

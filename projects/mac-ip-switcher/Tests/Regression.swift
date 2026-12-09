@@ -314,6 +314,11 @@ extension SwitchMonitor {
         app.setActivationPolicy(native ? .accessory : .prohibited)
         Task {
             do {
+                if CommandLine.arguments.contains("--network-layout-only") {
+                    try checkShellLayouts(output: workbenchPreviewDirectory())
+                    try await testWiFiIPv4Configuration()
+                    exit(0)
+                }
                 if CommandLine.arguments.contains("--wifi-only") {
                     try routeScenarios()
                     try await testWiFiIPv4Configuration()

@@ -79,14 +79,43 @@ func testWiFiIPv4Configuration() async throws {
     }
     app.configure()
     app.setCatalog(app.listServices())
-    precondition(app.catalog.map(\.id) == ["wired", "wifi"] && app.selected?.id == "wired")
-    app.bench.onDevice(old.recoveryKey)
-    precondition(app.selected?.id == "wifi" && app.bench.current.stringValue.contains("无线"))
-    precondition(app.bench.devices.selectedItem?.title.contains("无线") == true)
-    precondition(!app.bench.destination.isEnabled && !app.bench.nextHop.isEnabled)
-    app.bench.fill(staticIP)
-    app.bench.action()
+    let bench = app.bench
+    let root = bench.window.contentView!
+    bench.window.setContentSize(bench.window.contentMinSize)
+    func scopeLabels(in view: NSView) -> [NSTextField] {
+        guard !view.isHidden else { return [] }
+        if let label = view as? NSTextField, label.stringValue.contains("当前网络位置") { return [label] }
+        return view.subviews.flatMap { scopeLabels(in: $0) }
+    }
+    func verifyScopeByMode() {
+        root.layoutSubtreeIfNeeded()
+        let labels = scopeLabels(in: root)
+        precondition(labels.count == 1, "Wi-Fi 编辑区应显示一次作用范围")
+        let label = labels[0]
+        let frame = label.convert(label.bounds, to: root)
+        let mode = bench.mode.convert(bench.mode.bounds, to: root)
+        let clip = label.enclosingScrollView!.contentView
+        let viewport = clip.convert(clip.bounds, to: root)
+        precondition(label.stringValue.contains("Wi-Fi 服务") && label.stringValue.contains("切换热点后可能继续沿用"))
+        precondition((0...12).contains(mode.minY - frame.maxY) && !frame.isEmpty && viewport.contains(frame),
+                     "窄窗中的作用范围提示应完整显示在模式旁，提示 \(frame)，模式 \(mode)，可视区 \(viewport)")
+    }
+    precondition(app.catalog.map(\.id) == ["wired", "wifi"] && app.selected?.id == "wired" && scopeLabels(in: root).isEmpty)
+    bench.onDevice(old.recoveryKey)
+    precondition(app.selected?.id == "wifi" && bench.current.stringValue.contains("无线"))
+    precondition(bench.devices.selectedItem?.title.contains("无线") == true)
+    precondition(!bench.destination.isEnabled && !bench.nextHop.isEnabled && bench.mode.selectedSegment == 1)
+    verifyScopeByMode()
+    bench.onDevice(wired.recoveryKey)
+    precondition(scopeLabels(in: root).isEmpty, "切回有线后应隐藏作用范围提示")
+    bench.onDevice(old.recoveryKey)
+    bench.fill(staticIP)
+    precondition(bench.mode.selectedSegment == 0)
+    verifyScopeByMode()
+    bench.action()
     precondition(app.monitor.report?.phase == .draft && app.monitor.report?.target == staticIP)
+    precondition(scopeLabels(in: root).isEmpty && bench.note.stringValue.contains("中断联网"),
+                 "确认页应保留断网提示，避免重复编辑区的作用范围")
     precondition(!app.monitor.submit(), "直接调用监控提交也必须经确认")
     app.bench.action()
     precondition(confirmations == 1 && stub.writes == 0 && app.monitor.report?.phase == .draft)
@@ -103,5 +132,5 @@ func testWiFiIPv4Configuration() async throws {
     app.bench.action()
     await waitFor("模拟恢复 DHCP", { app.monitor.report?.phase == .verified && stub.writes == 2 })
     precondition(confirmations == 3 && stub.read().config == dhcp)
-    print("PASS Wi-Fi 列表、DHCP→静态→恢复 DHCP、二次确认、默认出口保护、接口回读及临时路由隔离")
+    print("PASS Wi-Fi 列表、作用范围提示、DHCP→静态→恢复 DHCP、二次确认、默认出口保护、接口回读及临时路由隔离")
 }
