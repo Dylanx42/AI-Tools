@@ -27,19 +27,28 @@ struct DiagnosticPrimaryButtonStyle: ButtonStyle {
     var neutral = false
     var height: CGFloat = 30
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.workbenchTheme) private var theme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func makeBody(configuration: Configuration) -> some View {
-        let background = neutral ? WorkbenchPalette.ink : WorkbenchPalette.accent
-        let foreground = neutral ? WorkbenchPalette.canvas : Color(nsColor: WorkbenchPalette.onTerracotta)
+        let background = (neutral ? ThemeColorRole.text : .accent).swiftUI(for: theme)
+        let foreground = (neutral ? ThemeColorRole.paper : .onAccent).swiftUI(for: theme)
+        let glass = isEnabled && WorkbenchGlass.isEnabled(theme: theme, reduceTransparency: reduceTransparency)
         return configuration.label
             .font(DiagnosticTypography.body.weight(.semibold))
-            .foregroundStyle(isEnabled ? foreground : WorkbenchPalette.muted)
+            .foregroundStyle(glass ? ThemeColorRole.text.swiftUI(for: theme)
+                             : isEnabled ? foreground : ThemeColorRole.secondary.swiftUI(for: theme))
             .padding(.horizontal, 12)
             .frame(minHeight: height)
-            .background(isEnabled ? background : WorkbenchPalette.line.opacity(0.45),
-                        in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(RoundedRectangle(cornerRadius: 7))
-            .opacity(configuration.isPressed ? 0.84 : 1)
+            .background {
+                if !glass {
+                    RoundedRectangle(cornerRadius: 7)
+                        .fill(isEnabled ? background : ThemeColorRole.border.swiftUI(for: theme).opacity(0.45))
+                }
+            }
+            .contentShape(Capsule())
+            .workbenchGlassControl(enabled: glass, tint: ThemeColorRole.accent.swiftUI(for: theme).opacity(0.25))
+            .opacity(!glass && configuration.isPressed ? 0.84 : 1)
             .fixedSize()
     }
 }

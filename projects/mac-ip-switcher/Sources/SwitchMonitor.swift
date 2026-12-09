@@ -29,6 +29,22 @@ struct ChangePlan {
     var probe = false
     var presetName: String? = nil
     var restoring = false
+    fileprivate var wifiWriteConfirmed = false
+
+    init(service: Service, target: IPv4Configuration, route: RouteChange = .none,
+         probe: Bool = false, presetName: String? = nil, restoring: Bool = false) {
+        self.service = service
+        self.target = target
+        self.route = route
+        self.probe = probe
+        self.presetName = presetName
+        self.restoring = restoring
+    }
+
+    var needsWiFiConfirmation: Bool { !probe && service.isWiFi && target != service.config }
+
+    static let wifiImpact = "这会修改当前网络位置的 Wi-Fi IPv4 设置，不限于当前 Wi-Fi 名称。切换可能让这台 Mac 短时或持续断网；可以从网络配置恢复。"
+
 }
 
 // Only this projection is saved as the recent result. Authorization references,
@@ -97,7 +113,7 @@ struct ChangeAccess {
     let mutate: RouteLedger.Mutation
     static func live(_ plan: ChangePlan) throws -> Self {
         let writer = try IPv4Writer(route: plan.route.needsPrivilege)
-        return Self(write: { try writer.apply($0, to: $1) }, mutate: { add, owned in
+        return Self(write: { try writer.apply($0, to: $1, confirmedWiFi: plan.wifiWriteConfirmed) }, mutate: { add, owned in
             let intent = owned.intent
             let host = intent.prefix.bits == 32
             let destination = host ? Prefix.address(intent.prefix.network) : intent.prefix.text
@@ -113,9 +129,8 @@ struct ChangeAccess {
     let ledger: RouteLedger
     var liveService: (Service) throws -> Service = { expected in
         guard let current = services(only: expected.id).first(where: {
-            $0.wired && $0.devicePresent && $0.canConfigure && $0.device == expected.device &&
-            $0.recoveryKey == expected.recoveryKey && $0.hardwareAddress == expected.hardwareAddress
-        }) else { throw FieldError("有线网卡或网络位置已改变，请重新选择。") }
+            $0.matchesIPv4WriteIdentity(expected)
+        }) else { throw FieldError("网卡或网络位置已改变，请重新选择。") }
         return current
     }
     private let route: () -> DefaultExit
@@ -158,9 +173,13 @@ struct ChangeAccess {
         report?.phase = .cancelled
         didUpdate()
     }
-    @discardableResult func submit(completed: @escaping (WriteReceipt?) -> Void = { _ in }) -> Bool {
+    @discardableResult func submit(confirmedWiFi: Bool = false, completed: @escaping (WriteReceipt?) -> Void = { _ in }) -> Bool {
         guard let frozen = report, frozen.phase == .draft else { return false }
-        let plan = frozen.plan, id = frozen.id
+        guard !frozen.plan.needsWiFiConfirmation || confirmedWiFi else { return false }
+        guard !frozen.plan.service.isWiFi || !frozen.plan.route.needsPrivilege else { return false }
+        var approved = frozen.plan
+        approved.wifiWriteConfirmed = confirmedWiFi && frozen.plan.needsWiFiConfirmation
+        let plan = approved, id = frozen.id
         report?.phase = .authorizing
         didUpdate()
         Task {
@@ -206,10 +225,17 @@ struct ChangeAccess {
         var ip: WriteReceipt?
         var removed = false
         do {
-            guard plan.service.wired else { throw FieldError("仅支持有线 Ethernet 服务。") }
+            guard plan.service.supportsIPv4Configuration else { throw FieldError("仅支持有线网卡与 Wi-Fi 的 IPv4 服务。") }
+            if plan.service.isWiFi {
+                guard !plan.route.needsPrivilege else { throw FieldError("临时路由仅支持有线维护接口。") }
+                guard !plan.needsWiFiConfirmation || plan.wifiWriteConfirmed else {
+                    throw FieldError("Wi-Fi IPv4 写入前需确认断网风险。")
+                }
+            }
             var service = plan.service
-            if plan.route.needsPrivilege {
+            if plan.route.needsPrivilege || service.isWiFi {
                 service = try live(service)
+                guard service.matchesIPv4WriteIdentity(plan.service) else { throw IPv4WriteError.unavailable }
                 guard service.config == plan.service.config else { throw IPv4WriteError.changed }
             }
             switch plan.route {

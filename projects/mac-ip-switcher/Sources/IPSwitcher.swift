@@ -62,6 +62,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     let quick = QuickEntry()
     let popover = NSPopover()
     private var quickChanges: AnyCancellable?
+    private var quickOutsideLocal: Any?
+    private var quickOutsideGlobal: Any?
     private var quickUpdateQueued = false
     private var readingCatalog = false
     private(set) var catalog: [Service] = []
@@ -82,6 +84,17 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     private var screen: Screen = .editor
     var present: () -> Void = {}
     var returned: () -> Void = {}
+    var confirmWiFiChange: (ChangePlan) -> Bool = { plan in
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "确认修改 Wi-Fi（\(plan.service.device)）的 IPv4？"
+        alert.informativeText = ChangePlan.wifiImpact + "\n\n原配置：\(plan.service.config.summary)\n目标：\(plan.target.summary)"
+        let cancel = alert.addButton(withTitle: "取消")
+        cancel.keyEquivalent = "\r"
+        let proceed = alert.addButton(withTitle: "继续并授权")
+        proceed.keyEquivalent = ""
+        return alert.runModal() == .alertSecondButtonReturn
+    }
     var foregroundPermitsReturn: () -> Bool = {
         let front = NSWorkspace.shared.frontmostApplication
         return front?.processIdentifier == ProcessInfo.processInfo.processIdentifier || AppDelegate.isAuthAgent(front)
@@ -162,6 +175,10 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         returned = { [weak self] in self?.bench.show() }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(activated(_:)),
             name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(accessibilityDisplayChanged(_:)),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
+        )
         configureHotKey()
         refreshCatalog()
         bench.refreshDiagnosticInterfaces()
@@ -174,6 +191,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         let appEntry = mainMenu.addItem(withTitle: "IP 快捷设置", action: nil, keyEquivalent: "")
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "退出 IP 快捷设置", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.insertItem(themeMenuItem(), at: 0)
+        appMenu.insertItem(.separator(), at: 1)
         appEntry.submenu = appMenu
         let editEntry = mainMenu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "")
         let edit = NSMenu(title: "编辑")
@@ -195,6 +214,10 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
+        case #selector(chooseTheme(_:)):
+            menuItem.state = (menuItem.representedObject as? String) == WorkbenchThemeSelection.shared.current.rawValue ? .on : .off
+            return true
+
         case #selector(undoTextEditing):
             return NSApp.keyWindow?.firstResponder?.undoManager?.canUndo == true
         case #selector(redoTextEditing):
@@ -225,6 +248,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopQuickDismissalTracking()
         bench.pingTopStore.stop()
         bench.pingTopStore.cancelCIDRScan()
         bench.mtrStore.stop()
@@ -240,9 +264,14 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         status.button?.toolTip = "IP 快捷设置 \(RunningBuild.version)\n\(RunningBuild.path)"
         popover.behavior = .transient
         popover.contentViewController = quick
+        NotificationCenter.default.addObserver(self, selector: #selector(quickPopoverClosed(_:)),
+            name: NSPopover.didCloseNotification, object: popover)
         updateBadge()
     }
     func configure() {
+        WorkbenchThemeSelection.shared.restore(from: defaults)
+        bench.onThemeSelected = { [weak self] theme in self?.setTheme(theme) }
+        refreshAppearance()
         if let data = defaults.data(forKey: defaultsKey) {
             presets = (try? JSONDecoder().decode([Preset].self, from: data)) ?? []
         }
@@ -284,7 +313,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
                   selected.device == draft.service.device, selected.hardwareAddress == draft.service.hardwareAddress else {
                 self.monitor.invalidateDraft()
                 self.edit()
-                self.bench.showNote("所选有线网卡已变化，已清除原草稿。请核对网卡后重新填写。")
+                self.bench.showNote("所选网卡已变化，已清除原草稿。请核对网卡后重新填写。")
                 return
             }
             self.screen = .editor; self.checking = false; self.generation = UUID()
@@ -334,7 +363,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
 
     @objc private func activated(_ note: Notification) {
         let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-        if app?.processIdentifier != ProcessInfo.processInfo.processIdentifier && !Self.isAuthAgent(app) {
+        if let app, app.processIdentifier != ProcessInfo.processInfo.processIdentifier, !Self.isAuthAgent(app) {
+            if popover.isShown { popover.performClose(nil) }
             bench.focus.relinquish()
         }
     }
@@ -369,7 +399,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         }
     }
     func setCatalog(_ list: [Service]) {
-        catalog = list.filter(\.wired)
+        let candidates = list.filter(\.supportsIPv4Configuration)
+        catalog = candidates.filter(\.wired) + candidates.filter(\.isWiFi)
         if bench.selectedTabIndex != WorkbenchTab.network.rawValue { bench.refreshDiagnosticInterfaces() }
         if !monitor.busy, let pending = defaults.dictionary(forKey: "pendingRecoveryV13"),
            let key = pending["key"] as? String, let device = pending["device"] as? String,
@@ -384,7 +415,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         let previous = selected?.recoveryKey
         selected = catalog.first { $0.recoveryKey == key && $0.devicePresent }
                    ?? catalog.first { $0.usb != nil && $0.devicePresent }
-                   ?? catalog.first { preferred($0) && $0.devicePresent }
+                   ?? catalog.first { $0.wired && $0.devicePresent }
                    ?? catalog.first { $0.devicePresent } ?? catalog.first { $0.recoveryKey == key } ?? catalog.first
         if screen == .editor && previous != selected?.recoveryKey {
             generation = UUID(); checking = false; selectedPreset = nil
@@ -425,8 +456,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         return IPv4Configuration(values: v)
     }
     private func canRestore(_ service: Service?) -> Bool {
-        guard let service else { return false }
-        if owned?.serviceKey == service.recoveryKey { return true }
+        guard let service, service.supportsIPv4Configuration, service.canConfigure, service.devicePresent else { return false }
+        if service.wired, owned?.serviceKey == service.recoveryKey { return true }
         return checkpoint(service).map { $0 != service.config } ?? false
     }
     @objc func openQuick() {
@@ -438,7 +469,42 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         if let button = status?.button {
             popover.contentSize = quick.preferredContentSize
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            if popover.isShown { trackQuickDismissal() }
         }
+    }
+
+    static func quickClickIsOutside(_ window: NSWindow?, panel: NSWindow?, anchor: NSWindow?) -> Bool {
+        guard let panel else { return false }
+        var candidate = window
+        while let current = candidate {
+            if current === panel || current === anchor { return false }
+            candidate = current.parent
+        }
+        return true
+    }
+
+    private func trackQuickDismissal() {
+        stopQuickDismissalTracking()
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        quickOutsideLocal = NSEvent.addLocalMonitorForEvents(matching: clicks) { [weak self] event in
+            if let self, self.popover.isShown,
+               Self.quickClickIsOutside(event.window, panel: self.quick.view.window, anchor: self.status?.button?.window) {
+                self.popover.performClose(nil)
+            }
+            return event
+        }
+        quickOutsideGlobal = NSEvent.addGlobalMonitorForEvents(matching: clicks) { [weak self] _ in
+            if let self, self.popover.isShown { self.popover.performClose(nil) }
+        }
+    }
+
+    @objc private func quickPopoverClosed(_ note: Notification) { stopQuickDismissalTracking() }
+
+    private func stopQuickDismissalTracking() {
+        if let quickOutsideLocal { NSEvent.removeMonitor(quickOutsideLocal) }
+        if let quickOutsideGlobal { NSEvent.removeMonitor(quickOutsideGlobal) }
+        quickOutsideLocal = nil
+        quickOutsideGlobal = nil
     }
     func openWorkbench(tab: Int? = nil) {
         popover.performClose(nil)
@@ -538,7 +604,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         _ = monitor.prepare(plan)
     }
     private func previewPlan() {
-        guard !monitor.busy, !checking, let service = selected, service.wired, service.devicePresent, service.canConfigure else { return }
+        guard !monitor.busy, !checking, let service = selected, service.supportsIPv4Configuration, service.devicePresent, service.canConfigure else { return }
         bench.showNote("")
         do {
             let target: IPv4Configuration
@@ -558,6 +624,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             let hop = bench.nextHop.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             var plan = ChangePlan(service: service, target: target)
             if dest.isEmpty && hop.isEmpty { freeze(plan); return }
+            guard service.wired else { throw FieldError("临时路由仅可在有线网卡上添加。") }
             let intent = try RouteIntent(dest, hop, service)
             plan.route = .add(intent)
             let token = UUID(); generation = token; checking = true
@@ -584,11 +651,12 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         return catalog.first { $0.recoveryKey == key }
     }
     func restorePlan(routeOnly: Bool, for subject: Service?) {
-        guard !monitor.busy, let service = subject else { return }
+        guard !monitor.busy, let service = subject, service.supportsIPv4Configuration,
+              service.canConfigure, service.devicePresent, !routeOnly || service.wired else { return }
         popover.performClose(nil); bench.selectTab(0); present()
         let previous = routeOnly ? service.config : (checkpoint(service) ?? service.config)
         var plan = ChangePlan(service: service, target: previous, restoring: true)
-        if let owned, owned.serviceKey == service.recoveryKey { plan.route = .remove(owned) }
+        if service.wired, let owned, owned.serviceKey == service.recoveryKey { plan.route = .remove(owned) }
         guard previous != service.config || plan.route.needsPrivilege else { edit(); bench.showNote("当前已与恢复记录一致。"); return }
         selectedPreset = nil; newPreset = nil; bench.fill(previous); freeze(plan)
     }
@@ -607,9 +675,14 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             if canOfferResultRestore { restorePlan(routeOnly: false, for: displayedService) } else { edit() }
             return
         }
+        let needsWiFiConfirmation = report.plan.needsWiFiConfirmation
+        if needsWiFiConfirmation {
+            guard confirmWiFiChange(report.plan), monitor.report?.id == report.id,
+                  monitor.report?.phase == .draft else { return }
+        }
         let service = report.service, preset = newPreset ?? selectedPreset, saveNew = newPreset != nil
         bench.focus.arm(report.id, key: bench.window.isKeyWindow)
-        _ = monitor.submit { [weak self] receipt in
+        _ = monitor.submit(confirmedWiFi: needsWiFiConfirmation) { [weak self] receipt in
             guard let self else { return }
             if receipt?.needsCheckpoint == true {
                 var saved = self.defaults.dictionary(forKey: self.recoveryKey) ?? [:]
@@ -657,14 +730,18 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     private func update() {
         let busy = monitor.busy
         let saved = selected.map(ordered) ?? []
-        quick.update(selected, presets: busy ? [] : saved, matchingPreset: selected.flatMap(currentPreset),
+        // Report live Wi-Fi independently of the configuration editor's selected interface.
+        let wifi = catalog.first {
+            $0.isWiFi && $0.device != selected?.device && $0.runningIPv4 != nil
+        }
+        quick.update(selected, wifiService: wifi, presets: busy ? [] : saved, matchingPreset: selected.flatMap(currentPreset),
                      unread: unread, canRestore: !busy && canRestore(selected))
         updateQuickOverview()
         bench.setCatalog(catalog, selected: selected, saved: saved)
         let subject = displayedService
         bench.showCurrent(subject, matchingPreset: subject.flatMap(currentPreset))
         bench.restoreButton.isEnabled = !busy && canRestore(subject)
-        bench.routeUndo.isEnabled = !busy && owned != nil && owned?.serviceKey == subject?.recoveryKey
+        bench.routeUndo.isEnabled = !busy && subject?.wired == true && owned != nil && owned?.serviceKey == subject?.recoveryKey
         bench.detailText.stringValue = "\(RunningBuild.version) · \(RunningBuild.path)\n路由记录　\(routeStatus)"
         if let subject {
             let hardware = [subject.usb, subject.hardwareAddress].compactMap { $0 }.joined(separator: " · ")
@@ -694,7 +771,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             else {
                 bench.timeline.stringValue = "\(heading)\n\n系统配置　\(data.configurationWithPreset)\n接口状态　\(data.runtime)\nIPv4 默认出口　\(data.exit)"
             }
-            bench.showNote(data.routeResult)
+            bench.showNote(draft && report?.plan.needsWiFiConfirmation == true ? ChangePlan.wifiImpact : data.routeResult)
             let times = data.events.map { "\($0.time.formatted(date: .omitted, time: .standard))  \($0.phase.rawValue)" }
             bench.detailText.stringValue += "\n" + times.joined(separator: "　")
             bench.detailText.stringValue += "\n操作 \(data.id.uuidString) · \(data.date.formatted())\n原配置　\(data.original)"
@@ -734,7 +811,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         }
         let service = displayedService ?? (screen == .operation ? report?.service : nil)
         if screen == .history && service == nil {
-            bench.showNote("原有线网卡已不可用。请在诊断页明确选择出接口。")
+            bench.showNote("原网卡已不可用。请在诊断页明确选择出接口。")
             return
         }
         let activeDevice = service?.device
@@ -817,8 +894,40 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         default: break
         }
     }
+    private func themeMenuItem() -> NSMenuItem {
+        let root = NSMenuItem(title: "外观主题", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: root.title)
+        for theme in WorkbenchTheme.allCases {
+            let item = menu.addItem(withTitle: theme.title, action: #selector(chooseTheme(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = theme.rawValue
+            item.state = theme == WorkbenchThemeSelection.shared.current ? .on : .off
+        }
+        root.submenu = menu
+        return root
+    }
+
+    @objc private func chooseTheme(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let theme = WorkbenchTheme(rawValue: raw) else { return }
+        setTheme(theme)
+    }
+
+    func setTheme(_ theme: WorkbenchTheme) {
+        WorkbenchThemeSelection.shared.save(theme, to: defaults)
+        refreshAppearance()
+    }
+
+    @objc private func accessibilityDisplayChanged(_ note: Notification) { refreshAppearance() }
+
+    private func refreshAppearance() {
+        bench.refreshAppearance()
+        if quick.isViewLoaded { refreshTheme(in: quick.view) }
+    }
+
     private func settings() {
         let menu = NSMenu()
+        menu.addItem(themeMenuItem())
+        menu.addItem(.separator())
         for (index, entry) in shortcuts.enumerated() {
             let item = menu.addItem(withTitle: entry.0, action: #selector(chooseShortcut(_:)), keyEquivalent: "")
             item.target = self; item.representedObject = index; item.state = shortcutChoice == index && hotKeyAvailable ? .on : .off

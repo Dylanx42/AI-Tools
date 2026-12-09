@@ -293,6 +293,7 @@ final class MTRPageState: ObservableObject {
 }
 
 struct MTRView: View {
+    @ObservedObject private var theme = WorkbenchThemeSelection.shared
     @ObservedObject var store: MTRStore
     @ObservedObject var interfaceContext: DiagnosticInterfaceContext
     var onTransfer: (WorkbenchTab, String, String?) -> Void = { _, _, _ in }
@@ -314,14 +315,6 @@ struct MTRView: View {
             HStack(spacing: 12) {
                 DiagnosticPageTitle(tab: .mtr)
                 Spacer(minLength: 4)
-                if let domain = activeTargetForTransfer, !validIP(domain) {
-                    Button(ui.checkingDomain == nil ? "核对 Clash 分流" : "取消核对") {
-                        ui.clashResult = nil
-                        ui.checkingDomain = ui.checkingDomain == nil ? domain : nil
-                    }
-                    .buttonStyle(.borderless)
-                    .help("按系统路由对原域名进行 TLS 握手，读取本机 Clash Verge 中该连接的策略和节点。")
-                }
                 settings
                 Menu("发送到") {
                     if activeTargetForTransfer != nil {
@@ -355,13 +348,6 @@ struct MTRView: View {
             }
             DiagnosisError(exportError: $ui.exportError, storeError: $store.errorMessage)
             statusRow
-            if let clashResult = ui.clashResult {
-                Text(clashResult)
-                    .font(DiagnosticTypography.detail)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
             if let device = store.selectedInterface, !LocalNetworkContext.isTunnelDevice(device), !store.isRunning {
                 Text("逐跳探测已指定 " + device + "，可能绕过隧道。要沿用系统分流，请在参数中选择自动选路。")
                     .font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.accent)
@@ -370,15 +356,26 @@ struct MTRView: View {
                 Text("隧道可能隐藏中间跳。逐跳探测使用 IP，无法还原按域名分流的代理路径。")
                     .font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
             }
-            if !store.hops.isEmpty || store.diagnosis != nil {
-                hopTable
+            if let domain = activeTargetForTransfer, !validIP(domain) {
+                GeometryReader { geometry in
+                    if geometry.size.width >= 935 {
+                        HStack(alignment: .top, spacing: 12) {
+                            pathEvidence
+                            clashEvidence(domain).frame(width: 250)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 9) {
+                            clashEvidence(domain)
+                            pathEvidence
+                        }
+                    }
+                }
             } else {
-                DiagnosisPlaceholder(icon: "point.topleft.down.curvedto.point.bottomright.up",
-                                     title: store.isRunning ? "正在发现路径…" : "等待追踪",
-                                     detail: "查看逐跳丢包与延迟，判断异常是否持续到终点。")
+                pathEvidence
             }
         }
         .diagnosisPage()
+        .environment(\.workbenchTheme, theme.current)
         .onChange(of: store.targetInput) { _ in
             ui.checkingDomain = nil
             ui.clashResult = nil
@@ -392,6 +389,56 @@ struct MTRView: View {
             ui.clashResult = message
             ui.checkingDomain = nil
         }
+    }
+
+    private var pathEvidence: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Label("IP 路径 · 逐跳证据", systemImage: "point.topleft.down.to.point.bottomright.curvepath")
+                    .font(DiagnosticTypography.section)
+                    .accessibilityAddTraits(.isHeader)
+                if let target = store.sampledTargetInput, !store.hops.isEmpty || store.diagnosis != nil {
+                    let stale = target != activeTargetForTransfer
+                    DiagnosticPill(text: (stale ? "上次目标 " : "采集目标 ") + target,
+                                   tint: stale ? .orange : WorkbenchPalette.muted)
+                        .help(target)
+                }
+            }
+            if !store.hops.isEmpty || store.diagnosis != nil {
+                hopTable
+            } else {
+                DiagnosisPlaceholder(icon: "point.topleft.down.curvedto.point.bottomright.up",
+                                     title: store.isRunning ? "正在发现路径…" : "等待追踪",
+                                     detail: "查看跳点应答和延迟，不把单跳应答异常当成转发故障。")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func clashEvidence(_ domain: String) -> some View {
+        DiagnosticCard {
+            VStack(alignment: .leading, spacing: 7) {
+                Label("Clash 域名分流", systemImage: "arrow.triangle.branch")
+                    .font(DiagnosticTypography.section)
+                    .accessibilityAddTraits(.isHeader)
+                Text(domain).font(DiagnosticTypography.monoDetail).lineLimit(1)
+                    .truncationMode(.middle).textSelection(.enabled)
+                Text("TLS 443 单独核对，不是 IP 跳点。")
+                    .font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
+                if let result = ui.clashResult {
+                    Text(result).font(DiagnosticTypography.detail).textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button(ui.checkingDomain == nil ? "核对分流" : "取消核对") {
+                    ui.clashResult = nil
+                    ui.checkingDomain = ui.checkingDomain == nil ? domain : nil
+                }
+                .buttonStyle(DiagnosticPrimaryButtonStyle(neutral: true))
+                .help("按系统路由发起 TLS 握手，读取本机 Clash Verge 的命中策略和节点。")
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var statusRow: some View {
@@ -533,7 +580,8 @@ struct MTRView: View {
         HStack(alignment: .bottom, spacing: Column.spacing) {
             Text("跳数").frame(width: Column.hop, alignment: .leading)
             Text("地址 / 主机名").frame(maxWidth: .infinity, alignment: .leading)
-            Text("丢包率").frame(width: Column.loss, alignment: .trailing)
+            Text("应答丢包").frame(width: Column.loss, alignment: .trailing)
+                .help("原生采样为各跳点 ICMP Echo 应答，不等于业务转发丢包")
             Text("发送").frame(width: Column.sent, alignment: .trailing)
             VStack(spacing: 4) {
                 Text("延迟（ms）").font(DiagnosticTypography.detail)

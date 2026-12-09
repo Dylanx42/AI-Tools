@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 
 struct NmapView: View {
+    @ObservedObject private var theme = WorkbenchThemeSelection.shared
     @ObservedObject var store: NmapStore
     @ObservedObject var interfaceContext: DiagnosticInterfaceContext
     var onSendToPingTop: (String) -> Void = { _ in }
@@ -9,6 +10,39 @@ struct NmapView: View {
     var onSendToJoint: (String) -> Void = { _ in }
 
     @StateObject private var ui = DiagnosisPageState()
+
+    @StateObject private var filterState = PortFilterState()
+    private var resultFilter: PortResultFilter { filterState.value }
+
+    @MainActor
+    private final class PortFilterState: ObservableObject {
+        @Published var value: PortResultFilter = .all
+    }
+
+    private enum PortResultFilter: String, CaseIterable {
+        case all = "全部"
+        case open = "开放"
+        case closed = "关闭"
+        case uncertain = "未确认"
+
+        func matches(_ port: NmapPortEntry) -> Bool {
+            switch self {
+            case .all: true
+            case .open: port.state == .open
+            case .closed: port.state == .closed
+            case .uncertain: port.state != .open && port.state != .closed
+            }
+        }
+
+        var tint: Color {
+            switch self {
+            case .all: WorkbenchPalette.accent
+            case .open: .green
+            case .closed: .red
+            case .uncertain: .orange
+            }
+        }
+    }
 
     private enum Column {
         static let port: CGFloat = 84
@@ -65,6 +99,7 @@ struct NmapView: View {
             resultsArea
         }
         .diagnosisPage()
+        .environment(\.workbenchTheme, theme.current)
         .onAppear { if !store.isScanning { store.refreshBinaryAvailability() } }
     }
 
@@ -144,11 +179,21 @@ struct NmapView: View {
     @ViewBuilder
     private var resultsArea: some View {
         if let scan = store.result {
-            summaryStrip(for: scan)
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(scan.hosts) { host in
-                        hostResultCard(host)
+            let ports = scan.hosts.flatMap(\.ports)
+            summaryStrip(for: scan, ports: ports)
+            let filter = ports.isEmpty ? PortResultFilter.all : resultFilter
+            if filter != .all && !ports.contains(where: filter.matches) {
+                DiagnosisPlaceholder(icon: "line.3.horizontal.decrease.circle",
+                                     title: "没有符合此状态的端口", detail: "可切回「全部」查看当前结果。")
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(scan.hosts) { host in
+                            let shown = host.ports.filter(filter.matches)
+                            if filter == .all || !shown.isEmpty {
+                                hostResultCard(host, ports: shown)
+                            }
+                        }
                     }
                 }
             }
@@ -160,19 +205,23 @@ struct NmapView: View {
         }
     }
 
-    private func summaryStrip(for scan: NmapScanResult) -> some View {
-        let allPorts = scan.hosts.flatMap(\.ports)
-        let openCount = allPorts.filter { $0.state == .open }.count
-        let closedCount = allPorts.filter { $0.state == .closed }.count
-        let filteredCount = allPorts.filter { $0.state == .filtered || $0.state == .openFiltered || $0.state == .closedFiltered }.count
-
-        return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 14) {
+    private func summaryStrip(for scan: NmapScanResult, ports: [NmapPortEntry]) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 8) {
                 Text("\(scan.hosts.count) 台主机").font(DiagnosticTypography.section)
-                if !allPorts.isEmpty {
-                    Text("开放 \(openCount)").foregroundStyle(WorkbenchPalette.accent)
-                    Text("关闭 \(closedCount)")
-                    Text("过滤或疑似过滤 \(filteredCount)")
+                if !ports.isEmpty {
+                    ForEach(PortResultFilter.allCases, id: \.self) { option in
+                        let count = ports.reduce(into: 0) { if option.matches($1) { $0 += 1 } }
+                        Button { filterState.value = option } label: {
+                            DiagnosticPill(text: "\(option.rawValue) \(count)", tint: option.tint, showDot: true)
+                                .overlay {
+                                    Capsule().strokeBorder(option.tint.opacity(resultFilter == option ? 0.65 : 0))
+                                }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(resultFilter == option ? .isSelected : [])
+                        .help(option == .uncertain ? "包含无应答、过滤或扫描无法确定的状态；不等于已判定拦截" : "筛选后仅改变界面，导出仍包含全部结果")
+                    }
                 }
                 Spacer(minLength: 4)
                 if let elapsed = scan.elapsedSeconds {
@@ -192,7 +241,7 @@ struct NmapView: View {
         .background(WorkbenchPalette.selectionTint.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func hostResultCard(_ host: NmapHostResult) -> some View {
+    private func hostResultCard(_ host: NmapHostResult, ports: [NmapPortEntry]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -216,7 +265,7 @@ struct NmapView: View {
                 }
                 transferMenu(host.address)
             }
-            if host.ports.isEmpty {
+            if ports.isEmpty {
                 Text("无端口记录").font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
             } else {
                 Divider()
@@ -229,9 +278,9 @@ struct NmapView: View {
                 .font(DiagnosticTypography.label)
                 .foregroundStyle(WorkbenchPalette.muted)
                 LazyVStack(spacing: 0) {
-                    ForEach(host.ports) { port in
+                    ForEach(ports) { port in
                         portRow(port)
-                        if port.id != host.ports.last?.id { Divider() }
+                        if port.id != ports.last?.id { Divider() }
                     }
                 }
             }

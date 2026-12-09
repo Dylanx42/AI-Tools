@@ -314,6 +314,18 @@ extension SwitchMonitor {
         app.setActivationPolicy(native ? .accessory : .prohibited)
         Task {
             do {
+                if CommandLine.arguments.contains("--wifi-only") {
+                    try routeScenarios()
+                    try await testWiFiIPv4Configuration()
+                    exit(0)
+                }
+                try await testWiFiIPv4Configuration()
+                try await testWorkbenchThemes()
+                if CommandLine.arguments.contains("--ui-only") {
+                    try await pingTopRegressionTests()
+                    exit(0)
+                }
+                if CommandLine.arguments.contains("--theme-only") { exit(0) }
                 routes()
                 runtime()
                 try routeScenarios()
@@ -334,7 +346,7 @@ extension SwitchMonitor {
                       IPv4Scope.label(for: "172.32.0.1") == "公网" &&
                       IPv4Scope.label(for: "198.18.0.1") == "基准测试" &&
                       IPv4Scope.label(for: "*") == "未知", "逐跳地址类型边界")
-                print("PASS all 2.1.1 workbench regressions")
+                print("PASS all workbench regressions")
                 exit(0)
             } catch { print(error); exit(1) }
         }
