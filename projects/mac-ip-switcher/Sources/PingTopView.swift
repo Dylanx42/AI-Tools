@@ -297,6 +297,8 @@ private final class PingTopUIState: ObservableObject {
     @Published var chartTargetID: UUID?
     @Published var detailTargetID: UUID?
     @Published var inspectedTargetID: UUID?
+    @Published var showChecklist = false
+    @Published var showHandover = false
     @Published var showSettings = false
     @Published var showTargetGroups = false
     @Published var showFpingPopover = false
@@ -316,48 +318,51 @@ struct PingTopView: View {
 
     @StateObject private var ui = PingTopUIState()
 
+    @StateObject private var copiedIPs = CopyFeedbackState()
+
     var body: some View {
         GeometryReader { geometry in
             let compact = geometry.size.width < 840
-            let split = geometry.size.width >= 970
-            VStack(alignment: .leading, spacing: compact ? 8 : 12) {
-                pageHeader
+            let split = geometry.size.width >= 970 && geometry.size.height >= 445
+            VStack(alignment: .leading, spacing: geometry.size.height < 520 ? 5 : 9) {
+                pageHeader(compact: compact)
                 if store.items.isEmpty {
                     Spacer(minLength: 0)
                     emptyImport(editorHeight: geometry.size.height < 500 ? 112 : 150)
                         .frame(maxWidth: .infinity)
                     Spacer(minLength: 0)
                 } else {
-                    listImport(compact: compact)
-                    if split {
-                        HStack(alignment: .top, spacing: 12) {
-                            targetList(compact: true, inlineDetails: true)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            ScrollView { targetInspector }
-                                .frame(width: 246)
-                                .frame(maxHeight: .infinity, alignment: .top)
-                        }
-                    } else {
-                        targetList(compact: compact, inlineDetails: false)
-                            .frame(maxHeight: .infinity)
+                    listImport(compact: compact || geometry.size.height < 530)
+                    results(size: geometry.size, compact: compact, split: split)
+                    if store.presentation == .list && !(ui.importExpanded && geometry.size.height < 540) {
+                        chartSection(windowHeight: geometry.size.height, showTransfer: !split)
                     }
-                    chartSection(windowHeight: geometry.size.height, showTransfer: !split)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .diagnosisPage()
         .environment(\.workbenchTheme, theme.current)
+        .sheet(isPresented: $ui.showHandover) { PingHandoverSheet(store: store) }
+        .sheet(isPresented: $ui.showChecklist) { PingChecklistSheet(store: store) }
         .onChange(of: store.items.isEmpty) { empty in
             if !empty && !ui.rawTargetsText.isEmpty { ui.importExpanded = true }
         }
     }
 
-    private var pageHeader: some View {
+    private func pageHeader(compact: Bool) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             WorkbenchGlass.controls(enabled: glassControls) {
                 HStack(spacing: 10) {
                     DiagnosticPageTitle(tab: .pingTop)
+                    Picker("展示方式", selection: $store.presentation) {
+                        ForEach(PingPresentation.allCases, id: \.self) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .labelsHidden().pickerStyle(.segmented)
+                    .frame(width: compact ? 150 : 204)
+                    .help("切换显示方式，保留目标、筛选和采样")
                     Spacer(minLength: 4)
                     PingTopTargetGroupsButton(store: store, isPresented: $ui.showTargetGroups) {
                         ui.localNoticeMessage = nil
@@ -365,13 +370,17 @@ struct PingTopView: View {
                     Button {
                         ui.showSettings = true
                     } label: {
-                        Label("探测设置", systemImage: "slider.horizontal.3")
+                        Group {
+                            if compact { Image(systemName: "slider.horizontal.3").accessibilityLabel("探测设置") }
+                            else { Label("探测设置", systemImage: "slider.horizontal.3") }
+                        }
                             .padding(.horizontal, glassControls ? 9 : 0)
                             .frame(minHeight: glassControls ? 28 : 20)
                     }
                     .buttonStyle(.borderless)
                     .workbenchGlassControl(enabled: glassControls)
                     .fixedSize()
+                    .help("探测设置")
                     .popover(isPresented: $ui.showSettings) { settings }
                     if store.isRunning && !store.isPausedAll {
                         Button("暂停全部") { store.pauseAll() }
@@ -392,19 +401,37 @@ struct PingTopView: View {
                     DiagnosticPill(text: monitorLabel, tint: store.isRunning && !store.isPausedAll ? .green : WorkbenchPalette.accent, showDot: true)
                     Label(store.selectedInterface.map { "绑定 \($0)" } ?? "自动选路", systemImage: "point.3.connected.trianglepath.dotted")
                         .fixedSize()
-                    Divider().frame(height: 17)
-                    Text("\(store.totalCount) 个目标").fixedSize()
-                    Text("\(store.abnormalCount) 异常")
-                        .foregroundStyle(store.abnormalCount > 0 ? Color.red : WorkbenchPalette.muted)
-                        .fixedSize()
+                    if !compact {
+                        Divider().frame(height: 17)
+                        Text("\(store.totalCount) 个目标  ·  已采样 \(store.totalSent) 包").fixedSize()
+                    }
                     Spacer(minLength: 0)
-                    Text("已采样 \(store.totalSent) 包").fixedSize()
+                    if let date = store.baselineDate {
+                        Menu {
+                            Button("重新标记起点") { store.markBaseline() }
+                            Button("取消起点，按累计统计") { store.removeBaseline() }
+                        } label: {
+                            Label("起点 \(date.formatted(date: .omitted, time: .standard))", systemImage: "flag.fill")
+                        }
+                        .menuStyle(.borderlessButton).fixedSize()
+                        .help("零丢包与待复核按起点后的采样判断，表格保留累计数据")
+                    } else {
+                        Button { store.markBaseline() } label: {
+                            Label("标记起点", systemImage: "flag")
+                        }.help("从现在起判断零丢包，保留之前的统计")
+                    }
+                    Button { ui.showChecklist = true } label: {
+                        Label("核对清单", systemImage: "checklist")
+                    }
+                    Button { ui.showHandover = true } label: {
+                        Label("交接单", systemImage: "doc.text")
+                    }
                 }
                 .font(DiagnosticTypography.detail)
                 .monospacedDigit()
                 .foregroundStyle(WorkbenchPalette.muted)
                 .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.vertical, 5)
                 .diagnosisPanel()
                 .help(summary)
             }
@@ -595,84 +622,193 @@ struct PingTopView: View {
         .accessibilityValue(expanded ? "已展开" : "已折叠")
     }
 
-    private func targetList(compact: Bool, inlineDetails: Bool) -> some View {
+    private func results(size: CGSize, compact: Bool, split: Bool) -> some View {
         let rows = store.filteredAndSortedItems
-        let inspectedID = inlineDetails ? inspectorItem(in: rows)?.id : nil
-        return DiagnosticCard {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Text("目标列表").font(DiagnosticTypography.section)
-                    Text(rows.count == store.totalCount ? "\(rows.count) 个" : "\(rows.count) / \(store.totalCount) 个")
-                        .foregroundStyle(WorkbenchPalette.muted)
-                        .monospacedDigit()
-                        .fixedSize()
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass").foregroundStyle(WorkbenchPalette.muted)
-                        TextField("搜索 IP、主机名或状态", text: $store.searchQuery)
-                            .textFieldStyle(.plain)
-                        if !store.searchQuery.isEmpty {
-                            Button { store.searchQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
-                                .buttonStyle(.plain).accessibilityLabel("清除搜索")
-                        }
-                    }
-                    .frame(minWidth: 125)
-                    .padding(.horizontal, 9).padding(.vertical, 5)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(WorkbenchPalette.canvas))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(WorkbenchPalette.line))
-                    Toggle("只看异常", isOn: $store.abnormalOnly)
-                        .toggleStyle(.checkbox).fixedSize()
-                    sortMenu(compact: compact)
-                    DiagnosticExportButtons(baseFilename: "pingtop-report") {
-                        ReportExporter.payload(from: store)
-                    } onError: { ui.localNoticeMessage = $0 }
-                    .help("按当前搜索、异常筛选和排序导出")
-                    Menu {
-                        Button("清零统计") { store.clearStats() }
-                        Button("清空目标列表", role: .destructive) { store.removeAllTargets() }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                    .accessibilityLabel("列表操作")
+        let inspected = inspectorItem(in: rows)
+        let narrowColumns = size.width - (split ? 258 : 0) < 820
+        return VStack(spacing: 6) {
+            filterBar(compact: compact)
+            HStack(spacing: 8) {
+                if store.matrixReview != .all {
+                    Button { store.matrixReview = .all } label: {
+                        Label(store.matrixReview.rawValue, systemImage: "xmark.circle.fill")
+                    }.fixedSize().help("取消矩阵条件")
+                } else if store.scopedIDs != nil {
+                    Button { store.scopedIDs = nil } label: {
+                        Label("取消圈选", systemImage: "xmark.circle.fill")
+                    }.fixedSize().help("解除清单或图选范围，保留搜索与状态筛选")
                 }
-                .controlSize(.small)
-                .padding(.bottom, 6)
-
-                if rows.isEmpty {
-                    columnHeader(compact: compact)
-                    noMatchingTargets
-                } else {
-                    ScrollView {
-                        LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
-                            Section {
-                                ForEach(rows) { item in
-                                    columnLayout(for: item, compact: compact, inlineDetails: inlineDetails, inspectedID: inspectedID)
-                                        .padding(.vertical, 4)
-                                        .frame(minHeight: 32)
-                                        .background {
-                                            if inspectedID == item.id {
-                                                RoundedRectangle(cornerRadius: 6).fill(WorkbenchPalette.selectionTint)
-                                            }
-                                        }
-                                        .overlay(alignment: .leading) {
-                                            if item.state.isAbnormal {
-                                                Capsule().fill(stateColor(item.state).opacity(0.8))
-                                                    .frame(width: 2).padding(.vertical, 5)
-                                                    .allowsHitTesting(false)
-                                            }
-                                        }
-                                        .contentShape(Rectangle())
-                                        .contextMenu { rowMenu(item) }
-                                    Divider().opacity(0.54)
-                                }
-                            } header: {
-                                columnHeader(compact: compact)
-                            }
+                Text(rows.count == store.totalCount ? "\(rows.count) 个" : "\(rows.count) / \(store.totalCount) 个")
+                    .foregroundStyle(WorkbenchPalette.muted).monospacedDigit().fixedSize()
+                HStack(spacing: 6) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(WorkbenchPalette.muted)
+                    TextField("搜索 IP、主机名或状态", text: $store.searchQuery)
+                        .textFieldStyle(.plain)
+                    if !store.searchQuery.isEmpty {
+                        Button { store.searchQuery = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).accessibilityLabel("清除搜索")
+                    }
+                }
+                .frame(minWidth: 125)
+                .padding(.horizontal, 9).padding(.vertical, 5)
+                .background(RoundedRectangle(cornerRadius: 6).fill(WorkbenchPalette.canvas))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(WorkbenchPalette.line))
+                sortMenu(compact: compact)
+                DiagnosticExportButtons(baseFilename: "pingtop-report") {
+                    ReportExporter.payload(from: store)
+                } onError: { ui.localNoticeMessage = $0 }
+                .help("按当前名单、搜索、筛选和排序导出")
+                Menu {
+                    Button("清零统计") { store.clearStats() }
+                    Button("清空目标列表", role: .destructive) { store.removeAllTargets() }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("列表操作")
+            }
+            .controlSize(.small)
+            HStack(alignment: .top, spacing: 12) {
+                VStack(spacing: 6) {
+                    if rows.isEmpty && store.presentation != .matrix {
+                        noMatchingTargets
+                    } else if store.presentation == .orbit {
+                        PingSubnetOrbit(rows: rows, focusedID: inspected?.id, onFocus: focus, onScope: scope)
+                    } else {
+                        if store.presentation == .matrix {
+                            PingFocusMatrix(rows: store.matrixSourceItems, focusedID: inspected?.id,
+                                            onFocus: focus, review: $store.matrixReview)
+                                .frame(height: min(195, max(130, (size.height - 180) * 0.34)))
+                        }
+                        if rows.isEmpty {
+                            noMatchingTargets
+                        } else if store.presentation == .list || size.height >= (ui.importExpanded ? 580 : 465) {
+                            targetList(rows: rows, compact: narrowColumns, inlineDetails: split, inspectedID: inspected?.id)
                         }
                     }
-                    .frame(maxHeight: .infinity)
+                    if !split && store.presentation != .list && !(ui.importExpanded && size.height < 510), let inspected {
+                        focusBar(inspected)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                if split {
+                    ScrollView { targetInspector }
+                        .frame(width: 246)
+                        .frame(maxHeight: .infinity, alignment: .top)
                 }
             }
+        }
+    }
+
+    private func focus(_ id: UUID) { ui.inspectedTargetID = id }
+
+    private func scope(_ ids: Set<UUID>) {
+        store.scopedIDs = ids.isEmpty ? nil : ids
+    }
+
+    private func focusBar(_ item: HostMonitorItem) -> some View {
+        HStack {
+            targetIdentity(item)
+            if store.matrixReview != .all && !store.matrixReview.matches(item) {
+                Text("筛选外").foregroundStyle(WorkbenchPalette.muted)
+            }
+            DiagnosticPill(text: item.state.label, tint: stateColor(item.state), showDot: true)
+            Text("最近 \(formattedRTT(item.stats.lastMs)) ms").monospacedDigit()
+            Spacer()
+            Button("复制 IP") { _ = DiagnosticExporterUI.copyText(item.resolvedIP ?? item.targetInput) }
+            Menu("发送到") {
+                Button("路径追踪") { onSendToMTR(item.targetInput) }
+                Button("端口检测") { onSendToNmap(item.targetInput) }
+                Button("综合诊断") { onSendToJoint(item.targetInput) }
+            }.fixedSize()
+        }.controlSize(.small)
+    }
+
+    private func filterBar(compact: Bool) -> some View {
+        let counts = store.filterCounts
+        return HStack(spacing: compact ? 2 : 6) {
+            ForEach(PingResultFilter.allCases, id: \.self) { filter in
+                let selected = store.resultFilter == filter
+                Button {
+                    store.resultFilter = filter
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(filter.rawValue)
+                        Text("\(counts[filter, default: 0])").monospacedDigit()
+                            .foregroundStyle(selected ? Color.white : WorkbenchPalette.muted)
+                    }
+                    .font(compact ? DiagnosticTypography.detail : DiagnosticTypography.body)
+                    .padding(.horizontal, compact ? 6 : 10).padding(.vertical, 5)
+                    .foregroundStyle(selected ? Color.white : WorkbenchPalette.ink)
+                    .background(selected ? WorkbenchPalette.accent : WorkbenchPalette.surface,
+                                in: RoundedRectangle(cornerRadius: 7))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(filterHint(filter))
+            }
+            Spacer(minLength: 0)
+            Button(action: copyOnline) {
+                Label(copiedIPs.copied ? "已复制" : "复制连通 IP", systemImage: copiedIPs.copied ? "checkmark" : "doc.on.doc")
+            }
+            .controlSize(.small)
+            .disabled(!store.filteredAndSortedItems.contains { store.matches($0, filter: .online) })
+            .help("复制当前显示结果中最近一次有回包的 IPv4，按显示顺序去重")
+        }
+        .lineLimit(1)
+    }
+
+    private func copyOnline() {
+        let ips = PingHandoverSnapshot(store: store).onlineIPs
+        guard !ips.isEmpty else { ui.localNoticeMessage = "当前结果中没有连通的 IPv4"; return }
+        if DiagnosticExporterUI.copyText(ips.joined(separator: "\n")) {
+            ui.localNoticeMessage = nil
+            copiedIPs.trigger()
+        } else { ui.localNoticeMessage = "无法写入剪贴板" }
+    }
+
+    private func filterHint(_ filter: PingResultFilter) -> String {
+        switch filter {
+        case .all: return "当前搜索与圈选范围内的全部目标"
+        case .online: return "最近一次收到回应，可能曾经丢包"
+        case .clean: return "最近一次有回应，并且统计期间至少采样一次、无丢包"
+        case .review: return "未满足零丢包条件，包含未测、暂停、异常或区间样本不足"
+        case .abnormal: return "有丢包、ICMP 无响应、解析或探测失败"
+        }
+    }
+
+    private func targetList(rows: [HostMonitorItem], compact: Bool, inlineDetails: Bool, inspectedID: UUID?) -> some View {
+        DiagnosticCard(verticalPadding: 5) {
+            ScrollView {
+                LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                    Section {
+                        ForEach(rows) { item in
+                            columnLayout(for: item, compact: compact, inlineDetails: inlineDetails, inspectedID: inspectedID)
+                                .padding(.vertical, 4)
+                                .frame(minHeight: 32)
+                                .background {
+                                    if inspectedID == item.id {
+                                        RoundedRectangle(cornerRadius: 6).fill(WorkbenchPalette.selectionTint)
+                                    }
+                                }
+                                .overlay(alignment: .leading) {
+                                    if item.state.isAbnormal {
+                                        Capsule().fill(stateColor(item.state).opacity(0.8))
+                                            .frame(width: 2).padding(.vertical, 5)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
+                                .contentShape(Rectangle())
+                                .contextMenu { rowMenu(item) }
+                            Divider().opacity(0.54)
+                        }
+                    } header: {
+                        columnHeader(compact: compact)
+                    }
+                }
+            }
+            .frame(maxHeight: .infinity)
         }
     }
 
@@ -710,8 +846,7 @@ struct PingTopView: View {
         VStack(spacing: 6) {
             Text("没有符合条件的目标").foregroundStyle(WorkbenchPalette.muted)
             Button("显示全部目标") {
-                store.searchQuery = ""
-                store.abnormalOnly = false
+                store.resetFilters()
             }
             .buttonStyle(.link)
         }
@@ -815,6 +950,8 @@ struct PingTopView: View {
     }
 
     private func inspectorItem(in rows: [HostMonitorItem]) -> HostMonitorItem? {
+        if store.presentation == .matrix, let id = ui.inspectedTargetID,
+           let item = store.matrixSourceItems.first(where: { $0.id == id }) { return item }
         return rows.first { $0.id == ui.inspectedTargetID } ?? rows.first { $0.state.isAbnormal } ?? rows.first
     }
 
@@ -824,6 +961,9 @@ struct PingTopView: View {
                 Label("设备详情", systemImage: "sidebar.right")
                     .font(DiagnosticTypography.section)
                 if let item = inspectorItem(in: store.filteredAndSortedItems) {
+                    if store.matrixReview != .all && !store.matrixReview.matches(item) {
+                        Text("仅查看 · 不在本次筛选内").foregroundStyle(WorkbenchPalette.muted)
+                    }
                     Text(item.targetInput).font(DiagnosticTypography.mono.weight(.semibold))
                         .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                     if let ip = item.resolvedIP, ip != item.targetInput {
@@ -831,7 +971,12 @@ struct PingTopView: View {
                     }
                     DiagnosticPill(text: item.state.label, tint: stateColor(item.state), showDot: true)
                     Divider()
-                    Text("收到 \(item.stats.received) / \(item.stats.sent) 包").monospacedDigit()
+                    if store.baselineDate != nil {
+                        if let count = store.intervalCounts(for: item), count.sent > 0 {
+                            Text("起点后收到 \(count.received) / \(count.sent) 包").monospacedDigit()
+                        } else { Text("起点后暂无有效样本").foregroundStyle(WorkbenchPalette.muted) }
+                    }
+                    Text("累计收到 \(item.stats.received) / \(item.stats.sent) 包").monospacedDigit()
                     if item.stats.sent == 0 {
                         Text(item.resolveFailure ?? item.probeFailure ?? "还没有样本")
                             .foregroundStyle(WorkbenchPalette.muted).lineLimit(2)

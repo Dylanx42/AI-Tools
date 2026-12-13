@@ -21,7 +21,7 @@ import Combine
     private var wirePresetRow: NSStackView!
     private let pingStatus = label("", color: WorkbenchPalette.secondary)
     private let pingTotal = label("")
-    private let pingAlive = label("")
+    private let pingOnline = NSButton()
     private let pingAbnormal = NSButton()
     private let pingRemaining = label("", color: WorkbenchPalette.secondary)
     private let activityRows = NSStackView()
@@ -43,7 +43,7 @@ import Combine
     var choose: (Preset) -> Void = { _ in }
     var open: () -> Void = {}
     var openTab: (Int) -> Void = { _ in }
-    var openAbnormalPing: () -> Void = {}
+    var openPingResults: (PingResultFilter) -> Void = { _ in }
     var pasteTargets: () -> Void = {}
     var restore: () -> Void = {}
     var settings: () -> Void = {}
@@ -83,7 +83,7 @@ import Combine
 
     private struct PingSummary: Equatable {
         let total: Int
-        var alive = 0
+        var online = 0
         var abnormal = 0
         var pending = 0
         var paused = 0
@@ -93,11 +93,12 @@ import Combine
         @MainActor init(_ store: PingTopStore) {
             total = store.totalCount
             for item in store.items {
+                if store.matches(item, filter: .online) { online += 1 }
+                if store.matches(item, filter: .abnormal) { abnormal += 1 }
                 switch item.state {
-                case .alive: alive += 1
                 case .pending: pending += 1
                 case .paused: paused += 1
-                default: abnormal += item.state.isAbnormal ? 1 : 0
+                default: break
                 }
             }
 
@@ -142,7 +143,7 @@ import Combine
         gear.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: "设置")
         gear.isBordered = false
         gear.contentTintColor = WorkbenchPalette.secondary
-        gear.toolTip = "设置主题和全局快捷键"
+        gear.toolTip = "设置主题、应用图标和全局快捷键"
         gear.setAccessibilityLabel("设置")
         gear.widthAnchor.constraint(equalToConstant: 28).isActive = true
         addRow(NSStackView(views: [heading, NSView(), gear]))
@@ -176,17 +177,12 @@ import Combine
         ], spacing: 5))
         for row in [wireRuntimeRow, wireConfiguredRow, wirePresetRow] { row?.isHidden = true }
 
-        pingAbnormal.target = self
-        pingAbnormal.action = #selector(abnormalClicked)
-        pingAbnormal.bezelStyle = .recessed
-        pingAbnormal.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-        pingAbnormal.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
-        pingAbnormal.imagePosition = .imageTrailing
-        pingAbnormal.toolTip = "打开批量 Ping 并只看异常"
-        let counts = NSStackView(views: [pingTotal, pingAlive, pingAbnormal])
+        configurePingCount(pingOnline, action: #selector(onlineClicked), toolTip: "最近一次有回包，可能同时有历史丢包。点击查看连通目标")
+        configurePingCount(pingAbnormal, action: #selector(abnormalClicked), toolTip: "打开批量 Ping 并只看异常")
+        let counts = NSStackView(views: [pingTotal, pingOnline, pingAbnormal])
         counts.distribution = .equalSpacing
         counts.spacing = 4
-        for label in [pingTotal, pingAlive, pingRemaining] {
+        for label in [pingTotal, pingRemaining] {
             label.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
         }
         pingCard = card([
@@ -360,7 +356,7 @@ import Combine
         if pingSummary != summary {
             pingSummary = summary
             pingTotal.stringValue = "总数 \(summary.total)"
-            pingAlive.stringValue = "正常 \(summary.alive)"
+            pingOnline.title = "连通 \(summary.online)"
             pingAbnormal.attributedTitle = NSAttributedString(string: "异常 \(summary.abnormal)", attributes: [
                 .font: pingAbnormal.font!,
                 .foregroundColor: summary.abnormal > 0 ? WorkbenchPalette.terracotta : WorkbenchPalette.text
@@ -442,6 +438,17 @@ import Combine
         return button
     }
 
+    private func configurePingCount(_ button: NSButton, action: Selector, toolTip: String) {
+        button.target = self
+        button.action = action
+        button.bezelStyle = .recessed
+        button.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        button.image = NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)
+        button.imagePosition = .imageTrailing
+        button.contentTintColor = WorkbenchPalette.secondary
+        button.toolTip = toolTip
+    }
+
     private func configureCopyButton(_ button: NSButton) {
         button.target = self
         button.action = #selector(copyClicked(_:))
@@ -480,7 +487,8 @@ import Combine
         choose(presets[index])
     }
     @objc private func openModuleTab(_ sender: NSButton) { openTab(sender.tag) }
-    @objc private func abnormalClicked() { openAbnormalPing() }
+    @objc private func onlineClicked() { openPingResults(.online) }
+    @objc private func abnormalClicked() { openPingResults(.abnormal) }
     @objc private func openClicked() { open() }
     @objc private func pasteClicked() { pasteTargets() }
     @objc private func restoreClicked() { restore() }

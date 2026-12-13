@@ -161,17 +161,18 @@ final class ICMPProberSession: @unchecked Sendable {
         let targetIP: String
         var sentTimestampNanos: UInt64?
         var timeoutItem: DispatchWorkItem?
+        var cancellation: ProbeCancellationState?
         var scheduledSendCancelled = false
-        var completion: ((Result<ICMPProbeOutcome, Error>) -> Void)?
+        var completion: ((Result<ICMPProbeOutcome, Error>, UInt64?) -> Void)?
 
-        init(key: ProbeKey, targetIP: String, completion: @escaping (Result<ICMPProbeOutcome, Error>) -> Void) {
+        init(key: ProbeKey, targetIP: String, completion: @escaping (Result<ICMPProbeOutcome, Error>, UInt64?) -> Void) {
             self.key = key
             self.targetIP = targetIP
             self.completion = completion
         }
     }
 
-    private final class ProbeCancellationState: @unchecked Sendable {
+    final class ProbeCancellationState: @unchecked Sendable {
         private let lock = NSLock()
         private var isCancelled = false
         private var cancelAction: (() -> Void)?
@@ -180,6 +181,13 @@ final class ICMPProberSession: @unchecked Sendable {
             lock.lock()
             defer { lock.unlock() }
             return isCancelled
+        }
+
+        // Serialize the final cancellation check and nonblocking send against pause/remove.
+        func sendIfActive(_ send: () -> Int32) -> Int32? {
+            lock.lock()
+            defer { lock.unlock() }
+            return isCancelled ? nil : send()
         }
 
         func register(_ action: @escaping () -> Void) {
@@ -277,6 +285,11 @@ final class ICMPProberSession: @unchecked Sendable {
         }
     }
 
+    // Serialize a user marker with sendto, never between packet timestamp and transmission.
+    @MainActor func sampleBoundary() -> (date: Date, uptime: UInt64) {
+        ioQueue.sync { (Date(), DispatchTime.now().uptimeNanoseconds) }
+    }
+
     func close() {
         ioQueue.async {
             self.shutdownOnQueue()
@@ -296,7 +309,7 @@ final class ICMPProberSession: @unchecked Sendable {
             probeSeq: probeSeq,
             timeout: timeout,
             cancelState: nil,
-            completion: completion
+            completion: { result, _ in completion(result) }
         )
     }
 
@@ -306,17 +319,17 @@ final class ICMPProberSession: @unchecked Sendable {
         probeSeq: UInt32,
         timeout: TimeInterval,
         cancelState: ProbeCancellationState?,
-        completion: @escaping @Sendable (Result<ICMPProbeOutcome, Error>) -> Void
+        completion: @escaping @Sendable (Result<ICMPProbeOutcome, Error>, UInt64?) -> Void
     ) {
         if cancelState?.cancelled == true {
-            completion(.failure(CancellationError()))
+            completion(.failure(CancellationError()), nil)
             return
         }
 
         var addr = in_addr()
         guard validIP(ip), ip != "0.0.0.0",
               ip.withCString({ inet_pton(AF_INET, $0, &addr) }) == 1 else {
-            completion(.failure(ICMPProberError.invalidTargetIP(ip)))
+            completion(.failure(ICMPProberError.invalidTargetIP(ip)), nil)
             return
         }
 
@@ -334,11 +347,11 @@ final class ICMPProberSession: @unchecked Sendable {
 
         ioQueue.async { [self] in
             if cancelState?.cancelled == true {
-                completion(.failure(CancellationError()))
+                completion(.failure(CancellationError()), nil)
                 return
             }
             guard !self.closed else {
-                completion(.failure(ICMPProberError.sessionClosed))
+                completion(.failure(ICMPProberError.sessionClosed), nil)
                 return
             }
 
@@ -347,6 +360,7 @@ final class ICMPProberSession: @unchecked Sendable {
             }
 
             let entry = InflightProbe(key: key, targetIP: ip, completion: completion)
+            entry.cancellation = cancelState
             self.inflight[key] = entry
             cancelState?.register { [weak self, weak entry] in
                 guard let self, let entry else { return }
@@ -376,8 +390,14 @@ final class ICMPProberSession: @unchecked Sendable {
         probeSeq: UInt32,
         timeout: TimeInterval = 1.0
     ) async throws -> ICMPProbeOutcome {
+        try await timedProbe(toIPv4: ip, token: token, probeSeq: probeSeq, timeout: timeout).outcome
+    }
+
+    // The timestamp comes from the actual send attempt, including rate-limit delays and retries.
+    func timedProbe(toIPv4 ip: String, token: UInt32, probeSeq: UInt32, timeout: TimeInterval,
+                    cancelState: ProbeCancellationState = ProbeCancellationState())
+        async throws -> (outcome: ICMPProbeOutcome, sentAt: UInt64?) {
         try Task.checkCancellation()
-        let cancelState = ProbeCancellationState()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 if Task.isCancelled || cancelState.cancelled {
@@ -390,8 +410,8 @@ final class ICMPProberSession: @unchecked Sendable {
                     probeSeq: probeSeq,
                     timeout: timeout,
                     cancelState: cancelState
-                ) { result in
-                    continuation.resume(with: result)
+                ) { result, sentAt in
+                    continuation.resume(with: result.map { (outcome: $0, sentAt: sentAt) })
                 }
             }
         } onCancel: {
@@ -515,6 +535,10 @@ final class ICMPProberSession: @unchecked Sendable {
             return
         }
 
+        if entry.cancellation?.cancelled == true {
+            completeEntry(entry, result: .failure(CancellationError()))
+            return
+        }
         sequenceCounter &+= 1
         let sentNanos = DispatchTime.now().uptimeNanoseconds
         entry.sentTimestampNanos = sentNanos
@@ -528,16 +552,27 @@ final class ICMPProberSession: @unchecked Sendable {
         )
 
         var addrCopy = sockaddr
-        let sentBytes = packet.withUnsafeBytes { raw -> Int in
-            withUnsafePointer(to: &addrCopy) { ptr in
-                ptr.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) { saPtr in
-                    Darwin.sendto(fd, raw.baseAddress, raw.count, 0, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+        func transmitDatagram() -> Int32 {
+            let sent = packet.withUnsafeBytes { raw -> Int in
+                withUnsafePointer(to: &addrCopy) { ptr in
+                    ptr.withMemoryRebound(to: Darwin.sockaddr.self, capacity: 1) { saPtr in
+                        Darwin.sendto(fd, raw.baseAddress, raw.count, 0, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    }
                 }
             }
+            return sent < 0 ? errno : 0
         }
-
-        if sentBytes < 0 {
-            let err = errno
+        let err: Int32
+        if let cancellation = entry.cancellation {
+            guard let result = cancellation.sendIfActive(transmitDatagram) else {
+                completeEntry(entry, result: .failure(CancellationError()))
+                return
+            }
+            err = result
+        } else {
+            err = transmitDatagram()
+        }
+        if err != 0 {
             if retryOnBufferFull && (err == ENOBUFS || err == EAGAIN || err == EWOULDBLOCK) {
                 ioQueue.asyncAfter(deadline: .now() + .milliseconds(15)) { [weak self] in
                     self?.sendPacket(entry: entry, sockaddr: sockaddr, timeout: timeout, retryOnBufferFull: false)
@@ -605,7 +640,7 @@ final class ICMPProberSession: @unchecked Sendable {
         entry.timeoutItem = nil
         let completion = entry.completion
         entry.completion = nil
-        completion?(result)
+        completion?(result, entry.sentTimestampNanos)
     }
 
     private func completeEntry(_ entry: InflightProbe, result: Result<ICMPProbeOutcome, Error>) {

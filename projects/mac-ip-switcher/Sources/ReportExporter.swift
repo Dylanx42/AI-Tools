@@ -42,10 +42,17 @@ enum ReportExporter {
 
     @MainActor
     static func payload(from store: PingTopStore, context: LocalNetworkContext = .capture()) -> DiagnosticReportPayload {
-        let headers = ["目标", "解析IP", "状态", "发送", "接收", "丢包率(%)", "最近(ms)", "最小(ms)", "平均(ms)", "最大(ms)", "抖动(ms)"]
+        var headers = ["目标", "解析IP", "状态", "发送", "接收", "丢包率(%)", "最近(ms)", "最小(ms)", "平均(ms)", "最大(ms)", "抖动(ms)"]
         let items = store.filteredAndSortedItems
+        let baseline = store.baselineDate
+        let baselineTime = baseline.map { ISO8601DateFormatter().string(from: $0) }
+        if let baselineTime {
+            // A zero-row CSV has only its header. Keep the measurement window without adding a fictitious target.
+            let marker = items.isEmpty ? "核对起点 \(baselineTime)（0 个匹配）" : "核对起点"
+            headers += [marker, "起点后发送", "起点后接收", "区间核对"]
+        }
         let rows = items.map { item in
-            DiagnosticReportRow(cells: [
+            var cells = [
                 "目标": item.targetInput,
                 "解析IP": item.resolvedIP ?? "—",
                 "状态": item.state.probeErrorDetail ?? item.state.label,
@@ -57,7 +64,15 @@ enum ReportExporter {
                 "平均(ms)": formatOptional(item.stats.avgMs),
                 "最大(ms)": formatOptional(item.stats.maxMs),
                 "抖动(ms)": formatOptional(item.stats.stdDevMs)
-            ])
+            ]
+            if let baselineTime {
+                cells["核对起点"] = baselineTime
+                let counts = store.intervalCounts(for: item)
+                cells["起点后发送"] = counts.map { "\($0.sent)" } ?? "—"
+                cells["起点后接收"] = counts.map { "\($0.received)" } ?? "—"
+                cells["区间核对"] = store.matches(item, filter: .clean) ? "零丢包" : "待复核"
+            }
+            return DiagnosticReportRow(cells: cells)
         }
 
         let sent = items.reduce(0) { $0 + $1.stats.sent }
@@ -69,6 +84,15 @@ enum ReportExporter {
         var conclusions = [
             "当前筛选结果共 \(items.count) 台，正常 \(alive) 台、异常 \(abnormal) 台、暂停 \(paused) 台、等待 \(pending) 台。"
         ]
+        if let baselineTime {
+            conclusions.append("核对起点 \(baselineTime)。区间核对使用起点后的样本，其余统计列为累计值。")
+        }
+        if store.resultFilter != .all || store.scopedIDs != nil {
+            conclusions.append("筛选为\(store.resultFilter.rawValue)，搜索与圈选范围内共 \(store.scopedItems.count) 个目标。连通指最近一次有应答，可能有历史丢包。")
+        }
+        if store.matrixReview != .all {
+            conclusions.append("矩阵筛选条件为\(store.matrixReview.rawValue)。")
+        }
         if sent > 0 {
             let loss = Double(sent - received) * 100.0 / Double(sent)
             conclusions.append(String(format: "共发送 %d 次，收到 %d 次应答，综合丢包率 %.1f%%。", sent, received, loss))

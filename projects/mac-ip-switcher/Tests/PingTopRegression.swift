@@ -10,6 +10,11 @@ private let pingTopOfflineContext = LocalNetworkContext(
 // 传 --pingtop-previews <目录> 可另外生成隐藏窗口的离线预览。
 @MainActor
 func pingTopRegressionTests() async throws {
+    try testPingTopFilters()
+    try testPingTopMaps()
+    try testPingHandover()
+    try testWorkbenchIcons()
+    print("PASS 原生连通筛选、上线起点、矩阵与星图选取、清单核对、交接快照和图标")
     testPingTopSortingAndFiltering()
     testPingTopReviewCommand()
     try testPingTopCumulativeCapacity()
@@ -148,6 +153,10 @@ private func testPingTopTargetGroups() throws {
     let edited = PingTopStore(targetGroupsFile: fixture.file)
     try edited.refreshTargetGroups()
     precondition(edited.targetGroups[0] == PingTopTargetGroup(id: id, name: "核心链路", targets: expected))
+    let startup = PingTopStore(targetGroupsFile: fixture.file)
+    try expectTargetGroupError(.missingGroup) { try startup.openSavedGroup(named: "不存在的组") }
+    try startup.openSavedGroup(named: "核心链路")
+    precondition(startup.items.map(\.targetInput) == expected && !startup.isRunning && startup.totalSent == 0)
     edited.bufferCapacity = 60
     let firstLoad = try edited.loadTargetGroup(id: id)
     precondition(firstLoad.added == expected.count && firstLoad.rejected.isEmpty)
@@ -536,6 +545,22 @@ private func testPingTopLayout() async throws {
             window.appearance = NSAppearance(named: .darkAqua)
             await settlePingTopLayout(content)
             try capturePingTop(host, in: directory, named: "PingTop-64行-676x520-深色.png")
+        }
+    }
+    let store = workbench.pingTopStore
+    store.scopedIDs = Set(store.items.prefix(60).map(\.id))
+    let selected = store.filteredAndSortedItems.map(\.id)
+    let previous = store.items
+    for (width, height) in [(676, 520), (1080, 720), (1440, 900)] {
+        window.setContentSize(NSSize(width: width, height: height))
+        for mode in [PingPresentation.matrix, .orbit, .list] {
+            store.presentation = mode
+            await settlePingTopLayout(content)
+            precondition(store.filteredAndSortedItems.map(\.id) == selected && store.items == previous)
+            precondition(host.bounds.width <= CGFloat(width) && host.bounds.height <= CGFloat(height))
+            if mode != .list {
+                try capturePingTop(host, in: directory, named: "PingTop-\(mode.rawValue)-\(width)x\(height).png")
+            }
         }
     }
     precondition(!window.isVisible)
