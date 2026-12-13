@@ -210,6 +210,20 @@ enum PingSortColumn: String, CaseIterable, Sendable {
     case stdDev = "抖动"
 }
 
+enum PingPresentation: String, CaseIterable {
+    case list = "列表"
+    case matrix = "矩阵"
+    case orbit = "星图"
+}
+
+enum PingResultFilter: String, CaseIterable, Sendable {
+    case all = "全部"
+    case online = "只看连通"
+    case clean = "零丢包"
+    case review = "待复核"
+    case abnormal = "只看异常"
+}
+
 enum ProbeIntervalOption: Double, CaseIterable, Sendable {
     case halfSecond = 0.5
     case oneSecond = 1.0
@@ -237,7 +251,13 @@ enum HistoryWindowOption: Int, CaseIterable, Sendable {
 @MainActor
 final class PingTopStore: ObservableObject {
     static let maxPacketsPerSecond = 100
-    @Published private(set) var items: [HostMonitorItem] = []
+    @Published private(set) var items: [HostMonitorItem] = [] {
+        // @Published sends before storing the new value. Synchronous readers can still cache the old snapshot.
+        didSet {
+            cachedSummary = nil
+            invalidateScope()
+        }
+    }
     @Published private var targetGroupSnapshot: PingTopTargetGroupStorage.Snapshot = .groups([])
     @Published var isRunning: Bool = false
     @Published private(set) var isPausedAll: Bool = false
@@ -246,23 +266,83 @@ final class PingTopStore: ObservableObject {
     @Published var bufferCapacity: Int = 120 {
         didSet {
             let clamped = max(10, bufferCapacity)
-            if bufferCapacity != clamped {
-                bufferCapacity = clamped
-                return
+            if bufferCapacity != clamped { bufferCapacity = clamped }
+            guard let first = items.first, first.stats.bufferCapacity != clamped else { return }
+            var updated = items
+            for index in updated.indices {
+                updated[index].stats.updateCapacity(clamped)
             }
-            for index in items.indices {
-                items[index].stats.updateCapacity(clamped)
-            }
+            items = updated
         }
     }
     @Published var selectedInterface: String? = nil
-    @Published var sortColumn: PingSortColumn = .inputOrder
-    @Published var sortAscending: Bool = true
-    @Published var searchQuery: String = ""
-    @Published var abnormalOnly = false
+    @Published var sortColumn: PingSortColumn = .inputOrder {
+        didSet { cachedSortedItems = nil }
+    }
+    @Published var sortAscending: Bool = true {
+        didSet { cachedSortedItems = nil }
+    }
+    @Published var matrixReview: PingMatrixReview = .all {
+        didSet { cachedMatrixItems = nil }
+    }
+    @Published var presentation: PingPresentation = .list
+    @Published var searchQuery: String = "" {
+        didSet { invalidateScope() }
+    }
+    @Published var scopedIDs: Set<UUID>? {
+        didSet { invalidateScope() }
+    }
+    @Published var resultFilter: PingResultFilter = .all {
+        didSet { cachedSortedItems = nil }
+    }
+    @Published private var baseline: Baseline? {
+        didSet { invalidateScope() }
+    }
     @Published var statusMessage: String = "就绪"
     @Published var lastRejectedInputs: [(line: String, reason: String)] = []
 
+    var abnormalOnly: Bool {
+        get { resultFilter == .abnormal }
+        set {
+            guard newValue != abnormalOnly else { return }
+            resultFilter = newValue ? .abnormal : .all
+        }
+    }
+
+    private typealias PacketCounts = (sent: Int, received: Int)
+
+    private struct Baseline {
+        let date: Date
+        let uptime: UInt64
+        var counts: [UUID: PacketCounts]
+    }
+
+    private struct Summary {
+        var alive = 0
+        var abnormal = 0
+        var paused = 0
+        var pending = 0
+        var sent = 0
+        var received = 0
+        var chartItems: [HostMonitorItem] = []
+    }
+
+    private struct ScopedTargets {
+        let items: [HostMonitorItem]
+        let indices: [PingResultFilter: [Int]]
+        let counts: [PingResultFilter: Int]
+    }
+
+    private var cachedSummary: Summary?
+    private var cachedScope: ScopedTargets?
+    private var cachedMatrixItems: [HostMonitorItem]?
+    private var cachedSortedItems: [HostMonitorItem]? {
+        didSet { cachedMatrixItems = nil }
+    }
+    // Item IDs and import positions only change when targets are appended or removed.
+    private(set) var membershipRevision: UInt64 = 0
+    private var indexByID: [UUID: Int] = [:]
+    private var cachedHostOrder: (ascending: Bool, indices: [Int])?
     private let targetGroupStorage: PingTopTargetGroupStorage
     private var activeMonitorID: UUID?
     private var activeSweepID: UUID?
@@ -273,7 +353,7 @@ final class PingTopStore: ObservableObject {
     private var sweepSession: ICMPProberSession?
     private var nextTokenCounter: UInt32 = 1000
     private var nextProbeSequence: UInt32 = 0
-    private var pendingProbeSequences: [UUID: UInt32] = [:]
+    private var pendingProbeSequences: [UUID: (seq: UInt32, reserved: UInt64, cancellation: ICMPProberSession.ProbeCancellationState)] = [:]
 
     init(targetGroupsFile: URL = PingTopTargetGroupStorage.defaultFile) {
         targetGroupStorage = PingTopTargetGroupStorage(file: targetGroupsFile)
@@ -290,51 +370,182 @@ final class PingTopStore: ObservableObject {
     // MARK: - Summary Metrics
 
     var totalCount: Int { items.count }
-    var aliveCount: Int { items.filter { $0.state == .alive }.count }
-    var abnormalCount: Int { items.filter { $0.state.isAbnormal }.count }
-    var pausedCount: Int { items.filter { $0.state == .paused }.count }
-    var unmeasuredCount: Int { items.filter { $0.state == .pending }.count }
-
-    var totalSent: Int {
-        items.reduce(0) { $0 + $1.stats.sent }
-    }
-
-    var totalReceived: Int {
-        items.reduce(0) { $0 + $1.stats.received }
-    }
+    var aliveCount: Int { summary.alive }
+    var abnormalCount: Int { summary.abnormal }
+    var pausedCount: Int { summary.paused }
+    var unmeasuredCount: Int { summary.pending }
+    var totalSent: Int { summary.sent }
+    var totalReceived: Int { summary.received }
+    var chartItems: [HostMonitorItem] { summary.chartItems }
 
     var overallLossPercent: Double {
-        let sent = totalSent
-        guard sent > 0 else { return 0.0 }
-        return Double(sent - totalReceived) * 100.0 / Double(sent)
+        let current = summary
+        guard current.sent > 0 else { return 0.0 }
+        return Double(current.sent - current.received) * 100.0 / Double(current.sent)
     }
 
-    var chartItems: [HostMonitorItem] {
-        let selected = items.filter(\.selectedForChart)
-        if !selected.isEmpty { return selected }
-        return Array(items.prefix(4))
+    private var summary: Summary {
+        if let cachedSummary { return cachedSummary }
+        var current = Summary()
+        for item in items {
+            switch item.state {
+            case .alive: current.alive += 1
+            case .paused: current.paused += 1
+            case .pending: current.pending += 1
+            case .degraded, .unreachable, .resolveError, .probeError: current.abnormal += 1
+            }
+            current.sent += item.stats.sent
+            current.received += item.stats.received
+            if item.selectedForChart { current.chartItems.append(item) }
+        }
+        if current.chartItems.isEmpty { current.chartItems = Array(items.prefix(4)) }
+        cachedSummary = current
+        return current
+    }
+
+    // MARK: - Result Scope, Baseline and Sorting
+
+    var baselineDate: Date? { baseline?.date }
+
+    func markBaseline() {
+        let (date, now) = session?.sampleBoundary() ?? (Date(), DispatchTime.now().uptimeNanoseconds)
+        let counts = Dictionary(uniqueKeysWithValues: items.lazy.map {
+            ($0.id, (sent: $0.stats.sent, received: $0.stats.received))
+        })
+        baseline = Baseline(date: date, uptime: now, counts: counts)
+    }
+
+    func removeBaseline() {
+        if baseline != nil { baseline = nil }
+    }
+
+    func intervalCounts(for item: HostMonitorItem) -> (sent: Int, received: Int)? {
+        let sent = item.stats.sent
+        let received = item.stats.received
+        guard let baseline else { return (sent, received) }
+        guard let start = baseline.counts[item.id], sent >= start.sent, received >= start.received,
+              sent - start.sent >= received - start.received else { return nil }
+        return (sent - start.sent, received - start.received)
+    }
+
+    func resetFilters() {
+        if !searchQuery.isEmpty { searchQuery = "" }
+        if scopedIDs != nil { scopedIDs = nil }
+        if resultFilter != .all { resultFilter = .all }
+        if matrixReview != .all { matrixReview = .all }
+    }
+
+    func matches(_ item: HostMonitorItem, filter: PingResultFilter) -> Bool {
+        switch filter {
+        case .all: return true
+        case .online: return isOnline(item)
+        case .clean: return isOnline(item) && hasZeroLoss(item)
+        case .review: return !matches(item, filter: .clean)
+        case .abnormal: return item.state.isAbnormal
+        }
+    }
+
+    private func isOnline(_ item: HostMonitorItem) -> Bool {
+        (item.state == .alive || item.state == .degraded) && item.stats.lastMs != nil
+    }
+
+    private func hasZeroLoss(_ item: HostMonitorItem) -> Bool {
+        guard let counts = intervalCounts(for: item) else { return false }
+        return counts.sent > 0 && counts.sent == counts.received
+    }
+
+    private var normalizedQuery: String {
+        searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    var scopedItems: [HostMonitorItem] {
+        if scopedIDs == nil && normalizedQuery.isEmpty { return items }
+        return scope.items
+    }
+
+    var filterCounts: [PingResultFilter: Int] { scope.counts }
+
+    private var scope: ScopedTargets {
+        if let cachedScope { return cachedScope }
+        let query = normalizedQuery
+        let ids = scopedIDs
+        var all: [Int] = []
+        var online: [Int] = []
+        var clean: [Int] = []
+        var review: [Int] = []
+        var abnormal: [Int] = []
+        for (index, item) in items.enumerated() {
+            guard ids?.contains(item.id) != false,
+                  query.isEmpty || item.targetInput.lowercased().contains(query) ||
+                  item.resolvedIP?.lowercased().contains(query) == true ||
+                  item.state.label.contains(query) else { continue }
+            all.append(index)
+            let connected = isOnline(item)
+            if connected { online.append(index) }
+            if connected && hasZeroLoss(item) {
+                clean.append(index)
+            } else {
+                review.append(index)
+            }
+            if item.state.isAbnormal { abnormal.append(index) }
+        }
+        let indices: [PingResultFilter: [Int]] = [
+            .all: all, .online: online, .clean: clean, .review: review, .abnormal: abnormal
+        ]
+        let snapshot = ScopedTargets(
+            items: all.count == items.count ? items : all.map { items[$0] },
+            indices: indices, counts: indices.mapValues(\.count)
+        )
+        cachedScope = snapshot
+        return snapshot
+    }
+
+    private func invalidateScope() {
+        cachedScope = nil
+        cachedSortedItems = nil
     }
 
     var filteredAndSortedItems: [HostMonitorItem] {
-        let query = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let filtered = query.isEmpty && !abnormalOnly ? items : items.filter {
-            (!abnormalOnly || $0.state.isAbnormal) &&
-            (query.isEmpty || $0.targetInput.lowercased().contains(query) ||
-             ($0.resolvedIP?.lowercased().contains(query) ?? false) ||
-             $0.state.label.lowercased().contains(query))
+        guard matrixReview != .all else { return matrixSourceItems }
+        if let cachedMatrixItems { return cachedMatrixItems }
+        let matches = matrixSourceItems.filter(matrixReview.matches)
+        cachedMatrixItems = matches
+        return matches
+    }
+
+    // Keep all threshold buttons relative to the same list, regardless of the active threshold.
+    var matrixSourceItems: [HostMonitorItem] {
+        if let cachedSortedItems { return cachedSortedItems }
+        let sorted = makeSortedItems()
+        cachedSortedItems = sorted
+        return sorted
+    }
+
+    private func makeSortedItems() -> [HostMonitorItem] {
+        if sortColumn == .host {
+            if resultFilter == .all && scopedIDs == nil && normalizedQuery.isEmpty {
+                return hostOrder(ascending: sortAscending).map { items[$0] }
+            }
+            let matching = scope.indices[resultFilter, default: []]
+            guard !matching.isEmpty else { return [] }
+            let ordered = hostOrder(ascending: sortAscending)
+            if matching.count == items.count { return ordered.map { items[$0] } }
+            var included = Array(repeating: false, count: items.count)
+            for index in matching { included[index] = true }
+            return ordered.compactMap { included[$0] ? items[$0] : nil }
         }
-        if sortColumn == .inputOrder {
+
+        let filtered = resultFilter == .all ? scopedItems : scope.indices[resultFilter, default: []].map { items[$0] }
+        let column = sortColumn
+        if column == .inputOrder {
             return sortAscending ? filtered : Array(filtered.reversed())
         }
 
         let asc = sortAscending
         return filtered.sorted { lhs, rhs in
-            switch sortColumn {
-            case .inputOrder:
+            switch column {
+            case .inputOrder, .host:
                 return false
-            case .host:
-                return asc ? (lhs.targetInput.localizedStandardCompare(rhs.targetInput) == .orderedAscending)
-                           : (lhs.targetInput.localizedStandardCompare(rhs.targetInput) == .orderedDescending)
             case .state:
                 return asc ? (lhs.state.label < rhs.state.label) : (lhs.state.label > rhs.state.label)
             case .loss:
@@ -355,6 +566,28 @@ final class PingTopStore: ObservableObject {
                 return compareOptional(lhs.stats.stdDevMs, rhs.stats.stdDevMs, ascending: asc)
             }
         }
+    }
+
+    private func hostOrder(ascending: Bool) -> [Int] {
+        if let cachedHostOrder, cachedHostOrder.ascending == ascending { return cachedHostOrder.indices }
+        var addresses: [UInt32] = []
+        for item in items {
+            guard let address = Prefix.number(item.targetInput) else { break }
+            addresses.append(address)
+        }
+        let ordered: [Int]
+        if addresses.count == items.count {
+            ordered = items.indices.sorted { lhs, rhs in
+                ascending ? addresses[lhs] < addresses[rhs] : addresses[lhs] > addresses[rhs]
+            }
+        } else {
+            let direction: ComparisonResult = ascending ? .orderedAscending : .orderedDescending
+            ordered = items.indices.sorted { lhs, rhs in
+                items[lhs].targetInput.localizedStandardCompare(items[rhs].targetInput) == direction
+            }
+        }
+        cachedHostOrder = (ascending, ordered)
+        return ordered
     }
 
     func sortByColumn(_ column: PingSortColumn) {
@@ -401,10 +634,30 @@ final class PingTopStore: ObservableObject {
     }
 
     func saveTargetGroup(named rawName: String, replacing damagedRevision: PingTopTargetGroupStorage.DamagedRevision? = nil) throws {
-        guard !items.isEmpty else { throw PingTopTargetGroupError.emptyTargets }
+        try saveTargetGroup(named: rawName, targets: items.map(\.targetInput), replacing: damagedRevision)
+    }
+
+    func saveTargetGroup(named rawName: String, items: [HostMonitorItem]) throws {
+        var seen = Set<String>()
+        var targets: [String] = []
+        for item in items {
+            let target = try TargetValidator.validateHostOrIP(item.targetInput)
+            if seen.insert(target.lowercased()).inserted { targets.append(target) }
+        }
+        try saveTargetGroup(named: rawName, targets: targets)
+    }
+
+    private func saveTargetGroup(
+        named rawName: String, targets: [String], replacing damagedRevision: PingTopTargetGroupStorage.DamagedRevision? = nil
+    ) throws {
+        guard !targets.isEmpty else { throw PingTopTargetGroupError.emptyTargets }
+        let limit = CIDRExpander.maxExpandedTargets
+        guard targets.count <= limit else {
+            throw NetValidationError.tooManyTargets(count: targets.count, max: limit)
+        }
         try updateTargetGroups(replacing: damagedRevision) { groups in
             let name = try Self.uniqueTargetGroupName(rawName, in: groups)
-            groups.append(PingTopTargetGroup(id: UUID(), name: name, targets: items.map(\.targetInput)))
+            groups.append(PingTopTargetGroup(id: UUID(), name: name, targets: targets))
         }
     }
 
@@ -417,6 +670,17 @@ final class PingTopStore: ObservableObject {
             throw PingTopTargetGroupError.missingGroup
         }
         return addTargetsFromText(group.targets.joined(separator: "\n"))
+    }
+
+    // Startup only. Resolve a local name without accepting host data, file paths or a start action.
+    func openSavedGroup(named name: String) throws {
+        guard !isRunning, items.isEmpty else { throw PingTopTargetGroupError.activeMonitor }
+        try refreshTargetGroups()
+        if damagedTargetGroupRevision != nil { throw PingTopTargetGroupError.unreadableStorage }
+        guard let group = targetGroups.first(where: { $0.name == name }) else {
+            throw PingTopTargetGroupError.missingGroup
+        }
+        _ = try loadTargetGroup(id: group.id)
     }
 
     func renameTargetGroup(id: UUID, to rawName: String) throws {
@@ -482,6 +746,14 @@ final class PingTopStore: ObservableObject {
 
     // MARK: - Target Management
 
+    // Sample-only updates keep these indices and the natural host order valid.
+    private func replaceTargets(_ updated: [HostMonitorItem]) {
+        membershipRevision &+= 1
+        items = updated
+        indexByID = Dictionary(uniqueKeysWithValues: updated.indices.lazy.map { (updated[$0].id, $0) })
+        cachedHostOrder = nil
+    }
+
     private static func summarizeRejectedLine(_ text: String, maxLength: Int = 120) -> String {
         let collapsed = text
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -531,7 +803,7 @@ final class PingTopStore: ObservableObject {
             }
 
             if !additions.isEmpty {
-                items.append(contentsOf: additions)
+                replaceTargets(items + additions)
                 if abnormalOnly { abnormalOnly = false }
                 if !searchQuery.isEmpty { searchQuery = "" }
             }
@@ -748,33 +1020,43 @@ final class PingTopStore: ObservableObject {
     }
 
     func removeItem(id: UUID) {
-        items.removeAll { $0.id == id }
-        pendingProbeSequences.removeValue(forKey: id)
+        guard let index = indexByID[id] else { return }
+        pendingProbeSequences.removeValue(forKey: id)?.cancellation.cancel()
+        var updated = items
+        updated.remove(at: index)
+        replaceTargets(updated)
+        if scopedIDs?.contains(id) == true { scopedIDs?.remove(id) }
+        if baseline?.counts[id] != nil { baseline?.counts.removeValue(forKey: id) }
     }
 
     func removeAllTargets() {
         stop()
-        items.removeAll()
-        searchQuery = ""
-        abnormalOnly = false
+        replaceTargets([])
+        resetFilters()
+        removeBaseline()
         lastRejectedInputs = []
         statusMessage = "已清空监控列表。"
     }
 
     func togglePause(id: UUID) {
-        guard !isPausedAll, let index = items.firstIndex(where: { $0.id == id }) else { return }
-        pendingProbeSequences.removeValue(forKey: id)
-        items[index].isPaused.toggle()
-        items[index].refreshState()
+        guard !isPausedAll, let index = indexByID[id] else { return }
+        pendingProbeSequences.removeValue(forKey: id)?.cancellation.cancel()
+        var item = items[index]
+        item.isPaused.toggle()
+        item.refreshState()
+        items[index] = item
     }
 
     func toggleChartSelection(id: UUID) {
-        guard let index = items.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = indexByID[id] else { return }
         items[index].selectedForChart.toggle()
     }
 
     func clearStats() {
-        pendingProbeSequences.removeAll()
+        cancelPendingProbes()
+        if let baseline, !baseline.counts.isEmpty {
+            self.baseline = Baseline(date: baseline.date, uptime: baseline.uptime, counts: [:])
+        }
         items = items.map { item in
             var cleared = item
             cleared.stats.reset()
@@ -822,14 +1104,15 @@ final class PingTopStore: ObservableObject {
 
     func pauseAll() {
         guard isRunning, !isPausedAll else { return }
+        cancelPendingProbes()
         isPausedAll = true
-        pendingProbeSequences.removeAll()
         refreshPauseStates()
         statusMessage = "已暂停全部探测。"
     }
 
     func stop() {
         activeMonitorID = nil
+        cancelPendingProbes()
         monitorTask?.cancel()
         monitorTask = nil
         session?.close()
@@ -837,7 +1120,6 @@ final class PingTopStore: ObservableObject {
         if isScanningCIDR || sweepTask != nil {
             cancelCIDRScan(updateStatus: false)
         }
-        pendingProbeSequences.removeAll()
         isRunning = false
         if isPausedAll {
             isPausedAll = false
@@ -854,22 +1136,28 @@ final class PingTopStore: ObservableObject {
         }
     }
 
-    func reserveProbeSequence(for id: UUID) -> UInt32 {
+    private func cancelPendingProbes() {
+        for pending in pendingProbeSequences.values { pending.cancellation.cancel() }
+        pendingProbeSequences.removeAll()
+    }
+
+    func reserveProbeSequence(for id: UUID, cancellation: ICMPProberSession.ProbeCancellationState = .init()) -> UInt32 {
         // The wire sequence stays unique across statistics resets. The chart sequence restarts at one.
         nextProbeSequence &+= 1
-        pendingProbeSequences[id] = nextProbeSequence
+        pendingProbeSequences[id]?.cancellation.cancel()
+        pendingProbeSequences[id] = (nextProbeSequence, DispatchTime.now().uptimeNanoseconds, cancellation)
         return nextProbeSequence
     }
 
-    func applyProbeResults(_ results: [(UUID, UInt32, Result<ICMPProbeOutcome, Error>)], timestamp: Date = Date()) {
+    func applyProbeResults(_ results: [(UUID, UInt32, Result<ICMPProbeOutcome, Error>)], timestamp: Date = Date(),
+                           sentTimes: [UUID: UInt64] = [:]) {
         guard !isPausedAll else { return }
-        let indexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
         var updated = items
         var changed = false
         for (id, sequence, result) in results {
-            guard pendingProbeSequences[id] == sequence, let index = indexByID[id],
-                  !updated[index].isPaused else { continue }
+            guard let pending = pendingProbeSequences[id], pending.seq == sequence else { continue }
             pendingProbeSequences.removeValue(forKey: id)
+            guard let index = indexByID[id], !updated[index].isPaused else { continue }
             let failure: String?
             switch result {
             case .success(.unreachable(let code)):
@@ -877,6 +1165,12 @@ final class PingTopStore: ObservableObject {
             case .success(let outcome):
                 let sampleSequence = updated[index].stats.sent + 1
                 updated[index].stats.recordICMPOutcome(outcome, seq: sampleSequence, timestamp: timestamp)
+                // A batch may finish after an operator marks a baseline. Count pre-marker
+                // packets in the lifetime totals only. At most one sequence per ID is current.
+                if let start = baseline?.uptime, (sentTimes[id] ?? pending.reserved) < start,
+                   baseline?.counts[id] != nil {
+                    baseline?.counts[id] = (updated[index].stats.sent, updated[index].stats.received)
+                }
                 failure = nil
             case .failure(is CancellationError):
                 continue
@@ -896,6 +1190,7 @@ final class PingTopStore: ObservableObject {
             activeSession.close()
             if self.activeMonitorID == runID {
                 self.activeMonitorID = nil
+                self.cancelPendingProbes()
                 self.session = nil
                 self.monitorTask = nil
                 self.isRunning = false
@@ -907,6 +1202,7 @@ final class PingTopStore: ObservableObject {
             let ip: String
             let token: UInt32
             let seq: UInt32
+            let cancellation: ICMPProberSession.ProbeCancellationState
         }
 
         let batchSize = 64
@@ -918,7 +1214,7 @@ final class PingTopStore: ObservableObject {
                 await resolvePendingHosts(runID: runID)
                 guard !Task.isCancelled, activeMonitorID == runID else { break }
 
-                let candidateIDs = items.filter { !$0.isPaused }.map(\.id)
+                let candidateIDs = items.compactMap { $0.isPaused ? nil : $0.id }
                 let timeout = max(0.3, min(probeInterval * 0.9, 2.0))
                 var offset = 0
 
@@ -928,36 +1224,38 @@ final class PingTopStore: ObservableObject {
                     let batchIDs = candidateIDs[offset..<end]
                     offset = end
 
-                    let currentByID = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
                     var jobs: [ProbeJob] = []
                     jobs.reserveCapacity(batchIDs.count)
 
                     for id in batchIDs {
-                        guard let item = currentByID[id], !item.isPaused,
-                              let ip = item.resolvedIP, validIP(ip) else { continue }
-                        let nextSeq = reserveProbeSequence(for: id)
-                        jobs.append(ProbeJob(id: item.id, ip: ip, token: item.token, seq: nextSeq))
+                        guard let index = indexByID[id] else { continue }
+                        let item = items[index]
+                        guard !item.isPaused, let ip = item.resolvedIP, validIP(ip) else { continue }
+                        let cancellation = ICMPProberSession.ProbeCancellationState()
+                        let nextSeq = reserveProbeSequence(for: id, cancellation: cancellation)
+                        jobs.append(ProbeJob(id: item.id, ip: ip, token: item.token, seq: nextSeq, cancellation: cancellation))
                     }
 
                     guard !jobs.isEmpty else { continue }
 
-                    let results = await withTaskGroup(of: (UUID, UInt32, Result<ICMPProbeOutcome, Error>).self) { group in
+                    let results = await withTaskGroup(of: (UUID, UInt32, Result<ICMPProbeOutcome, Error>, UInt64?).self) { group in
                         for job in jobs {
                             group.addTask {
                                 do {
-                                    let outcome = try await activeSession.probe(
+                                    let sample = try await activeSession.timedProbe(
                                         toIPv4: job.ip,
                                         token: job.token,
                                         probeSeq: job.seq,
-                                        timeout: timeout
+                                        timeout: timeout,
+                                        cancelState: job.cancellation
                                     )
-                                    return (job.id, job.seq, .success(outcome))
+                                    return (job.id, job.seq, .success(sample.outcome), sample.sentAt)
                                 } catch {
-                                    return (job.id, job.seq, .failure(error))
+                                    return (job.id, job.seq, .failure(error), nil)
                                 }
                             }
                         }
-                        var collected: [(UUID, UInt32, Result<ICMPProbeOutcome, Error>)] = []
+                        var collected: [(UUID, UInt32, Result<ICMPProbeOutcome, Error>, UInt64?)] = []
                         collected.reserveCapacity(jobs.count)
                         for await entry in group {
                             collected.append(entry)
@@ -966,7 +1264,9 @@ final class PingTopStore: ObservableObject {
                     }
 
                     guard !Task.isCancelled, activeMonitorID == runID else { break }
-                    applyProbeResults(results)
+                    var sentTimes: [UUID: UInt64] = [:]
+                    for (id, _, _, time) in results { sentTimes[id] = time }
+                    applyProbeResults(results.map { ($0.0, $0.1, $0.2) }, sentTimes: sentTimes)
                 }
             }
 
@@ -978,27 +1278,36 @@ final class PingTopStore: ObservableObject {
     }
 
     private func resolvePendingHosts(runID: UUID) async {
-        let unresolved = items.filter { !$0.isPaused && $0.resolvedIP == nil && $0.resolveFailure == nil }
+        let unresolved = items.compactMap { item -> (UUID, String)? in
+            guard !item.isPaused, item.resolvedIP == nil, item.resolveFailure == nil else { return nil }
+            return (item.id, item.targetInput)
+        }
         guard !unresolved.isEmpty else { return }
 
         let resolvedPairs = await Task.detached(priority: .utility) {
-            unresolved.map { item -> (UUID, String?, String?) in
+            unresolved.map { id, target -> (UUID, String?, String?) in
                 do {
-                    let ip = try TargetValidator.resolveIPv4(item.targetInput)
-                    return (item.id, ip, nil)
+                    let ip = try TargetValidator.resolveIPv4(target)
+                    return (id, ip, nil)
                 } catch {
-                    return (item.id, nil, error.localizedDescription)
+                    return (id, nil, error.localizedDescription)
                 }
             }
         }.value
 
         guard !Task.isCancelled, activeMonitorID == runID else { return }
-        let indexByID = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($0.element.id, $0.offset) })
+        var updated = items
+        var changed = false
         for (id, ip, err) in resolvedPairs {
-            guard let index = indexByID[id], items.indices.contains(index) else { continue }
-            items[index].resolvedIP = ip
-            items[index].resolveFailure = err
-            items[index].refreshState(globallyPaused: isPausedAll)
+            guard let index = indexByID[id] else { continue }
+            updated[index].resolvedIP = ip
+            updated[index].resolveFailure = err
+            updated[index].refreshState(globallyPaused: isPausedAll)
+            changed = true
+        }
+        if changed {
+            membershipRevision &+= 1
+            items = updated
         }
     }
 
@@ -1039,7 +1348,7 @@ final class PingTopStore: ObservableObject {
             stats: RollingPingStats(rtts: [nil, nil, nil, nil, nil, nil, nil, nil, nil, nil]),
             token: 1004
         )
-        store.items = [gw, core, ap, down]
+        store.replaceTargets([gw, core, ap, down])
         return store
     }
 }

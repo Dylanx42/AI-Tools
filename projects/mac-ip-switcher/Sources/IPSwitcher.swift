@@ -184,6 +184,12 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         bench.refreshDiagnosticInterfaces()
         readRoute()
         updateBadge()
+        let arguments = CommandLine.arguments
+        if arguments.count == 3, arguments[1] == "--ping-group" {
+            do { try bench.pingTopStore.openSavedGroup(named: arguments[2]) }
+            catch { bench.pingTopStore.statusMessage = error.localizedDescription }
+            openWorkbench(tab: WorkbenchTab.pingTop.rawValue)
+        }
     }
 
     private func installMainMenu() {
@@ -192,7 +198,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "退出 IP 快捷设置", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appMenu.insertItem(themeMenuItem(), at: 0)
-        appMenu.insertItem(.separator(), at: 1)
+        appMenu.insertItem(iconMenuItem(), at: 1)
+        appMenu.insertItem(.separator(), at: 2)
         appEntry.submenu = appMenu
         let editEntry = mainMenu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "")
         let edit = NSMenu(title: "编辑")
@@ -216,6 +223,10 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         switch menuItem.action {
         case #selector(chooseTheme(_:)):
             menuItem.state = (menuItem.representedObject as? String) == WorkbenchThemeSelection.shared.current.rawValue ? .on : .off
+            return true
+
+        case #selector(chooseIcon(_:)):
+            menuItem.state = (menuItem.representedObject as? String) == WorkbenchIconSelection.shared.current.rawValue ? .on : .off
             return true
 
         case #selector(undoTextEditing):
@@ -258,8 +269,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
     func mountStatusItem() {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        status.button?.image = NSImage(systemSymbolName: "network", accessibilityDescription: "IP 快捷设置")
-        status.button?.image?.isTemplate = true
+        status.button?.image = WorkbenchIconSelection.shared.current.statusImage()
+        status.button?.setAccessibilityLabel("IP 快捷设置")
         status.button?.target = self; status.button?.action = #selector(openQuick)
         status.button?.toolTip = "IP 快捷设置 \(RunningBuild.version)\n\(RunningBuild.path)"
         popover.behavior = .transient
@@ -270,8 +281,11 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     }
     func configure() {
         WorkbenchThemeSelection.shared.restore(from: defaults)
+        WorkbenchIconSelection.shared.restore(from: defaults)
         bench.onThemeSelected = { [weak self] theme in self?.setTheme(theme) }
+        bench.onIconSelected = { [weak self] icon in self?.setIcon(icon) }
         refreshAppearance()
+        refreshIcon()
         if let data = defaults.data(forKey: defaultsKey) {
             presets = (try? JSONDecoder().decode([Preset].self, from: data)) ?? []
         }
@@ -282,10 +296,11 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         }
         quick.open = { [weak self] in self?.openWorkbench() }
         quick.openTab = { [weak self] tab in self?.openWorkbench(tab: tab) }
-        quick.openAbnormalPing = { [weak self] in
+        quick.openPingResults = { [weak self] filter in
             guard let self else { return }
-            self.bench.pingTopStore.searchQuery = ""
-            self.bench.pingTopStore.abnormalOnly = true
+            let ping = self.bench.pingTopStore
+            ping.resetFilters()
+            ping.resultFilter = filter
             self.openWorkbench(tab: WorkbenchTab.pingTop.rawValue)
         }
         quick.refreshNetwork = { [weak self] in
@@ -908,6 +923,36 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         return root
     }
 
+    private func iconMenuItem() -> NSMenuItem {
+        let root = NSMenuItem(title: "应用图标", action: nil, keyEquivalent: "")
+        let menu = NSMenu(title: root.title)
+        for icon in WorkbenchIcon.allCases {
+            let item = menu.addItem(withTitle: icon.title, action: #selector(chooseIcon(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = icon.rawValue
+            item.image = icon.previewImage()
+            item.state = icon == WorkbenchIconSelection.shared.current ? .on : .off
+        }
+        root.submenu = menu
+        return root
+    }
+
+    @objc private func chooseIcon(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let icon = WorkbenchIcon(rawValue: raw) else { return }
+        setIcon(icon)
+    }
+
+    private func setIcon(_ icon: WorkbenchIcon) {
+        WorkbenchIconSelection.shared.save(icon, to: defaults)
+        refreshIcon()
+    }
+
+    private func refreshIcon() {
+        let icon = WorkbenchIconSelection.shared.current
+        NSApp.applicationIconImage = icon.applicationImage()
+        status?.button?.image = icon.statusImage()
+    }
+
     @objc private func chooseTheme(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let theme = WorkbenchTheme(rawValue: raw) else { return }
         setTheme(theme)
@@ -925,9 +970,10 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         if quick.isViewLoaded { refreshTheme(in: quick.view) }
     }
 
-    private func settings() {
+    func settingsMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(themeMenuItem())
+        menu.addItem(iconMenuItem())
         menu.addItem(.separator())
         for (index, entry) in shortcuts.enumerated() {
             let item = menu.addItem(withTitle: entry.0, action: #selector(chooseShortcut(_:)), keyEquivalent: "")
@@ -937,7 +983,11 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         off.target = self; off.representedObject = -1
         menu.addItem(.separator())
         menu.addItem(withTitle: "退出 IP 快捷设置", action: #selector(quit), keyEquivalent: "").target = self
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        return menu
+    }
+
+    private func settings() {
+        settingsMenu().popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }
     @objc func quit() { NSApp.terminate(nil) }
 }

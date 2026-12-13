@@ -58,6 +58,7 @@ struct ReturnFocus {
     var onQuickTransferToTab: (Int) -> Void = { _ in }
     var onTabChanged: (Int) -> Void = { _ in }
     var onThemeSelected: (WorkbenchTheme) -> Void = { _ in }
+    var onIconSelected: (WorkbenchIcon) -> Void = { _ in }
 
     private(set) var pingTopStore = PingTopStore()
     private(set) var mtrStore = MTRStore()
@@ -103,6 +104,8 @@ struct ReturnFocus {
             self?.selectTab(tab)
         }, selectTheme: { [weak self] theme in
             self?.onThemeSelected(theme)
+        }, selectIcon: { [weak self] icon in
+            self?.onIconSelected(icon)
         }))
         let contentContainer = NSView()
         let notice = WorkbenchSurface(fill: WorkbenchPalette.selection)
