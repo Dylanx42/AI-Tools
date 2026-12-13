@@ -1,0 +1,1395 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>网络工作台 · 批量 Ping</title>
+<style>
+*{box-sizing:border-box}
+:root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",system-ui,sans-serif;font-size:14px;font-synthesis:none;font-variant-numeric:tabular-nums;--mono:"SFMono-Regular",Menlo,Consolas,monospace;--pad:clamp(22px,3vw,54px);-webkit-font-smoothing:antialiased}
+body{margin:0;color:var(--ink);background:var(--bg);font-size:14px}
+body[data-mode=A]{--bg:#fdfcf9;--paper:#fffefa;--ink:#272725;--sub:#75746e;--line:#e7e5de;--wash:#f4f2ec;--accent:#b95232;--alive:#308367;--hover:#f5f3ee;--tint:#f4e8df;--heavy:#2b2b28;--on:#fff;--grid:#e7e4de}
+body[data-mode=B]{--bg:#f1f4fa;--paper:#fff;--ink:#162344;--sub:#62718e;--line:#e1e6f1;--wash:#f3f6fb;--accent:#2553dd;--alive:#028467;--hover:#f0f5ff;--tint:#e5edff;--heavy:#214ee3;--on:#fff;--grid:#dfe5f0}
+body[data-mode=C]{--bg:#0a1014;--paper:#10191e;--ink:#e8f3f4;--sub:#94a9b2;--line:#26363f;--wash:#15242b;--accent:#61e5cb;--alive:#66e1c4;--hover:#1a2a32;--tint:#193b39;--heavy:#78f1d3;--on:#0c211c;--grid:#23383e;color-scheme:dark}
+button,input,select,textarea{font:inherit;letter-spacing:inherit;color:inherit}
+button,select{cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:7px;background:none;border:0;border-radius:8px;white-space:nowrap;padding:7px 10px;line-height:1.35;transition:background .16s,color .16s,box-shadow .16s}
+button:hover{background:var(--hover)}
+button:active{transform:translateY(1px)}
+button:disabled{opacity:.42;pointer-events:none}
+button:focus-visible,[tabindex]:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.primary{background:var(--heavy);color:var(--on);border:1px solid var(--heavy);font-weight:550;padding:9px 15px}
+button.primary:hover{filter:brightness(1.12)}
+button.lined,.select{border:1px solid var(--line);background:var(--paper);padding:9px 13px;box-shadow:0 1px 2px #00000005}
+button.lined:hover,.select:hover{background:var(--hover)}
+.ic{height:17px;width:17px;flex:none;vertical-align:middle;stroke:currentColor;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;fill:none}
+.mini .ic,.ic.mini{height:14px;width:14px}
+.icon{padding:7px;flex:none}
+.mono{font-family:var(--mono);font-variant-numeric:tabular-nums;letter-spacing:-.25px}
+.row{display:flex;align-items:center;gap:10px}
+.wrap{flex-wrap:wrap}
+.space{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.grow{flex:1;min-width:0}
+.muted,small{color:var(--sub)}
+small,.small{font-size:12px}
+.ink{color:var(--ink)}
+.accent{color:var(--accent)}
+.good{color:var(--alive)}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
+b,strong{font-weight:600}
+h1,h2,h3,p{margin:0}
+h1{font-size:29px;font-weight:630;letter-spacing:-1.1px;line-height:1.3}
+h2{font-size:17px;font-weight:600;letter-spacing:-.3px}
+h3{font-size:15px;font-weight:590}
+p{line-height:1.65}
+.divider{width:1px;height:16px;background:var(--line)}
+.tag{display:inline-flex;align-items:center;gap:5px;background:var(--tint);color:var(--accent);padding:5px 9px;border-radius:7px;font-size:12px}
+.brand{display:flex;align-items:center;gap:10px;letter-spacing:-.45px;font-size:17px;font-weight:640;white-space:nowrap}
+.mark{display:inline-flex;align-items:center;gap:2.6px;height:30px;transform:skew(-10deg);color:var(--accent)}
+.mark i{display:block;border-radius:4px;width:4px;background:currentColor}
+.mark i:nth-child(1){height:10px}.mark i:nth-child(2){height:21px}.mark i:nth-child(3){height:29px}.mark i:nth-child(4){height:18px}.mark i:nth-child(5){height:8px}
+.time{position:relative;display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:var(--sub);font-size:13px;line-height:1.6;cursor:pointer}
+.time select,.select select{position:absolute;inset:0;width:100%;height:100%;opacity:0}
+.time:hover,.select:focus-within,.time:focus-within{color:var(--accent)}
+.select{display:inline-flex;gap:8px;align-items:center;position:relative;border-radius:8px;white-space:nowrap;font-size:13px;line-height:1.3}
+select option{background:var(--paper);color:var(--ink)}
+.count{font-size:11px;font-weight:600;border-radius:8px;min-width:19px;padding:2px 5px;background:var(--tint);color:var(--accent)}
+#switch{position:fixed;z-index:30;right:22px;bottom:19px;display:flex;align-items:center;gap:3px;padding:5px;border-radius:17px;box-shadow:0 8px 28px #0a101735,0 2px 7px #0a101720;border:1px solid #ffffff26;background:#222325f5;color:#d4d4d4;backdrop-filter:blur(18px)}
+#switch button{height:37px;border-radius:12px;padding:0 12px;font-size:13px;gap:7px;line-height:1}
+#switch button:hover{background:#ffffff18;color:white}
+#switch button[aria-pressed=true]{background:#fff;color:#141414;box-shadow:0 1px 3px #0002}
+#switch b{font-size:13px;font-family:var(--mono)}
+#switch button[aria-pressed=true] b{color:#b74c2c}
+[data-mode=B] #switch button[aria-pressed=true] b{color:#2151df}
+[data-mode=C] #switch button[aria-pressed=true]{background:var(--accent);color:#09221e}
+[data-mode=C] #switch button[aria-pressed=true] b{color:#09221e}
+#switch .ic{width:15px;height:15px}
+#toast{position:fixed;z-index:110;bottom:80px;left:50%;transform:translateX(-50%);border-radius:10px;background:var(--ink);box-shadow:0 6px 24px #0002;color:var(--bg);padding:12px 18px;font-size:13px;max-width:90vw}
+#tip{position:fixed;z-index:25;background:#181e24f5;color:#fff;border:1px solid #ffffff27;box-shadow:0 4px 15px #0002;border-radius:10px;padding:10px 13px;font-size:12px;pointer-events:none;line-height:1.85;min-width:156px}
+#tip .muted{color:#bdc6cc}
+[hidden]{display:none!important}
+.shell{display:grid;grid-template-columns:clamp(216px,17.9vw,274px) minmax(0,1fr);min-height:100vh}
+.side{position:sticky;top:0;display:flex;flex-direction:column;height:100dvh;background:#f5f4ef;border-right:1px solid var(--line);padding:27px 15px 16px;overflow-y:auto;scrollbar-width:thin}
+.side .brand{margin:0 12px 30px}
+.side button{justify-content:flex-start;padding:9px 12px;gap:10px;color:#53534e;min-height:36px;flex-shrink:0;margin-bottom:2px;font-size:13.5px}
+.side button:hover{background:#ebeae4}
+.side button.active{font-weight:580;background:#eae7df;color:#23231f}
+.side button.active .ic{color:var(--accent)}
+.side button .num{font-weight:450;font-size:12px;margin-left:auto;color:var(--sub)}
+.side .navlabel{font-size:12px;display:flex;align-items:center;justify-content:space-between;color:var(--sub);padding:0 11px;margin:24px 0 9px;font-weight:530}
+.side .navlabel button{min-height:0;padding:2px;margin:0 -3px}
+.side .segment{font-size:12.5px;font-family:var(--mono);letter-spacing:-.3px;padding:7px 11px;min-height:32px;gap:9px}
+.side .segment .ic{height:14px;width:14px;color:#918e85}
+.side .segment .num{font-family:inherit}
+.side .linkText{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+.side .device{border-top:1px solid #e3e0d9;padding:16px 10px 2px;border-radius:0;margin:19px 0 0;line-height:1.5;text-align:left}
+.side .device:hover{background:transparent;color:var(--accent)}
+.device .ic:last-child{margin-left:auto}
+.mainA{padding:29px var(--pad) 100px;width:100%;max-width:1730px;margin:0 auto}
+.topA{column-gap:20px}
+.headtext{display:flex;gap:9px;align-items:center}
+.headtext .time{margin-left:8px}
+.topA .actions{font-size:13px}
+.topA .actions button{height:37px}
+.mobileOnly{display:none}
+.kpis{display:grid;grid-template-columns:1fr 1.12fr 1fr 1fr;gap:0;margin:33px 0 28px}
+.kpi{padding-left:clamp(14px,2.6vw,50px);border-left:1px solid var(--line)}
+.kpi:first-child{padding:0;border:0}
+.kpi .metric{margin-top:8px;display:flex;align-items:baseline;gap:6px;font-size:clamp(24px,2.2vw,38px);font-weight:540;letter-spacing:-1.2px;line-height:1.1}
+.metric span{font-size:14px;letter-spacing:0;font-weight:430;color:var(--sub)}
+.kpi .row{gap:6px;font-size:13px}
+.chartbox{padding:20px 22px 15px;background:var(--paper);border:1px solid var(--line);border-radius:15px}
+.chartbox h2{font-size:15px}
+.legend{gap:16px;font-size:12px}
+.legend span{display:flex;align-items:center;gap:6px}
+.legend i{width:13px;height:2px;display:inline-block}
+.pills{display:inline-flex;border-radius:8px;padding:3px;align-items:center;gap:1px;background:var(--wash)}
+.pills button{padding:5px 10px;font-size:12px;color:var(--sub);line-height:1.3;border-radius:6px}
+.pills .active{color:var(--ink);background:var(--paper);box-shadow:0 1px 3px #15161116;font-weight:550}
+#plot{height:clamp(155px,20.5vh,260px);width:100%;display:block;cursor:crosshair;margin-top:10px;touch-action:pan-y}
+.tableTop{margin:24px 0 14px}
+.tableTop h2{font-size:16px;max-width:40vw;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
+.search{display:flex;align-items:center;gap:8px;min-width:100px;width:clamp(175px,16vw,290px);border:1px solid var(--line);padding:0 10px;height:35px;background:var(--paper);border-radius:8px;color:var(--sub);font-size:13px}
+.search input{min-width:0;width:100%;background:none;outline:0;font:inherit;color:var(--ink);border:0;padding:0}
+.search:focus-within{border-color:var(--accent);box-shadow:0 0 0 2px var(--tint)}
+.search input:focus-visible{outline:none}
+.search input::-webkit-search-cancel-button{display:none}
+.search .icon{padding:1px}
+.search span{white-space:nowrap}
+kbd{border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:11px;line-height:1.3;font-family:var(--mono)}
+.tableTop .select,.tableTop button.lined{padding:7px 11px;font-size:13px;height:35px}
+.criteria{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin:10px 0}
+.criteria:empty{display:none}
+.criteria button{padding:5px 9px;font-size:12px;max-width:100%;white-space:normal;word-break:break-word}
+.tablewrap{overflow-x:auto;scrollbar-width:thin}
+table{width:100%;font-size:13px;white-space:nowrap;border-collapse:separate;border-spacing:0;text-align:right}
+th{text-align:right;font-size:12px;font-weight:480;color:var(--sub);background:var(--wash);height:36px}
+th,td{padding:0 clamp(6px,.9vw,16px)}
+th:first-child{border-radius:8px 0 0 8px}
+th:last-child{border-radius:0 8px 8px 0}
+th button{padding:5px 0;gap:4px;font-weight:inherit}
+th button:hover{color:var(--ink)}
+table td{height:45px;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+tbody tr[data-ip]{cursor:pointer;transition:background .15s}
+tbody tr[data-ip]:hover,tbody tr.checked{background:var(--hover)}
+td.left,th.left{text-align:left}
+td.pick,th.pick{padding:0 4px 0 10px;width:30px}
+.pick button{padding:3px}
+.box{height:15px;width:15px;border:1.3px solid #c6c6bf;border-radius:4px;display:inline-flex;align-items:center;justify-content:center;vertical-align:middle}
+.box.on{color:var(--on);background:var(--heavy);border-color:var(--heavy)}
+.box.on .ic{width:12px;height:12px;stroke-width:2.8}
+td .host{display:inline-flex;align-items:center;gap:7px;font-family:var(--mono);font-size:13px;font-weight:530}
+td .state{font-size:12px;display:inline-flex;align-items:center;gap:6px}
+.state .dot{width:6px;height:6px}
+td .ipBtn{margin:0;padding:0;background:transparent}
+td.arrow{padding-left:0;width:25px;color:var(--sub)}
+th .ic{height:13px;width:13px}
+th.sorted button{color:var(--accent);font-weight:550}
+td .lossval{display:inline-block;width:46px;text-align:right}
+.lossbar{height:4px;display:inline-block;width:50px;background:var(--line);border-radius:2px;vertical-align:middle;overflow:hidden}
+.lossbar i{display:block;height:100%;background:#c58061;border-radius:2px}
+.lossbar i.high{background:#bc4b24}
+.pagination{margin:18px 0 6px;font-size:12px;color:var(--sub)}
+.pagination .row{gap:4px}
+.pagination .active{color:var(--ink);background:var(--wash);font-weight:600}
+.empty{text-align:center;padding:55px 10px;display:grid;justify-items:center;gap:10px;color:var(--sub)}
+.empty h2{font-size:15px;color:var(--ink)}
+.empty .ic{height:24px;width:24px}
+.empty button{margin-top:5px}
+
+
+.bar{display:flex;align-items:center;gap:17px;min-height:64px;padding:0 var(--pad)}
+.B .bar{background:#101d39;color:white}
+.bar .brand{margin-right:18px}
+.B .bar .mark{color:#83acff}
+.B .bar .time,.B .bar .muted{color:#c6d4f0}
+.bar .title{font-weight:590}
+.bar .time{font-variant-numeric:tabular-nums}
+.B .bar button:hover{background:#ffffff18}
+.B .bar .divider{background:#ffffff2b}
+.B .bar .count{background:#304671;color:#fff}
+.B main{padding:24px var(--pad) 85px;max-width:1790px;margin:auto}
+.hero{display:grid;grid-template-columns:1fr 1fr;gap:32px;color:white;background:linear-gradient(112deg,#143abe 0%,#2156ea 57%,#2768f0 100%);border-radius:17px;position:relative;overflow:hidden;isolation:isolate;padding:24px clamp(20px,2.3vw,46px)}
+.hero .eyebrow{font-size:13px;color:#deebff;font-weight:550}
+.hero h1{margin:9px 0 5px;font-size:clamp(21px,2vw,35px);letter-spacing:-.7px;font-weight:620}
+.hero p{color:#deebff;font-size:13px}
+.hero .cta{background:white;color:#1943c3;font-size:14px;gap:13px;padding:9px 14px;font-weight:620;margin-top:18px}
+.hero .cta:hover{background:#f1faff}
+.matrixSide{align-self:center;min-width:0}
+.matrixSide .space{font-size:12px;color:#f0f5ff;margin-bottom:11px;gap:5px}
+.matrixSide .row{gap:6px}
+.matrixSide canvas{display:block;width:100%;height:125px;cursor:crosshair}
+.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:17px 0}
+.cards button{display:flex;justify-content:space-between;align-items:center;text-align:left;padding:16px 18px;border:1px solid var(--line);box-shadow:0 2px 4px #1b335503;border-radius:13px;background:#fff;color:#152746}
+.cards button.active,.cards button:hover{border-color:var(--blue,#215af0);box-shadow:0 0 0 1px var(--blue,#215af0)}
+.cards .symbol{display:grid;place-items:center;width:38px;height:38px;border-radius:10px;background:var(--light);color:var(--blue)}
+.cards .symbol .ic{height:21px;width:21px;stroke-width:2}
+.cards strong{font-size:26px;line-height:1.2;display:block;font-weight:680;letter-spacing:-.9px;margin:4px 0 0}
+.cards .cap{font-size:12.5px;display:block;color:var(--sub);font-weight:530}
+.B .work{display:grid;grid-template-columns:minmax(0,1fr) clamp(250px,22vw,365px);gap:16px;align-items:start}
+.B .block{background:#fff;border:1px solid var(--line);border-radius:13px;box-shadow:0 2px 4px #1b335503;min-width:0}
+.B .tableTop{margin:0;padding:17px 18px 13px;flex-wrap:wrap;gap:8px}
+.B .tableTop .row{gap:7px}
+.B .search{width:clamp(126px,13vw,212px)}
+.B .criteria{padding:0 15px}
+.B .tablewrap{border-top:1px solid var(--line)}
+.B td{height:43px}
+.B th,.B td{padding-inline:9px}
+.B th{border-radius:0}
+.B td.pick,.B th.pick{padding-right:0;padding-left:13px}
+.B .pagination{padding:0 15px 14px;margin:12px 0 0}
+.B th button{font-weight:560}
+.focusNum{color:#c04a21;font-weight:600}
+.B .metricCell{font-weight:630;color:#234eca}
+.B .subnetList{padding:18px 16px}
+.B .subnetList h2{font-size:16px}
+.B .subnetList .rank{width:100%;padding:10px 5px;display:block;font-size:12px;text-align:left}
+.rank>span{display:flex;align-items:center;justify-content:space-between;margin-bottom:7px}
+.rank .track{display:block;border-radius:3px;height:6px;background:#edf1fa;overflow:hidden}
+.rank .track i{display:block;height:100%;background:linear-gradient(90deg,#719fff,#3464f3);border-radius:3px}
+.B .subnetList p{font-size:12px;color:var(--sub);margin:3px 0 8px}
+.B .subnetList button.lined{width:100%;margin-top:8px;font-size:13px;color:var(--accent)}
+.B .proof{display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding:15px 0 5px;margin:10px 0 0;font-size:12px;color:var(--sub)}
+.B .proof b{font-size:15px;color:var(--ink)}
+.B .subnetList .rank.active{color:var(--accent);background:var(--hover)}
+.navLink{font-size:13px}
+.C{min-height:100dvh;background:radial-gradient(ellipse at 38% 39%,#11232b,#0a1217 58%,#090f13)}
+.C .bar{border-bottom:1px solid var(--line);height:66px;background:#0b1217c9;padding-inline:26px}
+.C .bar .brand{color:var(--ink)}
+.C .bar .title,.C .bar .time,.C .bar button{font-size:13px}
+.C .bar .primary{border-radius:6px}
+.C .bar .title{color:var(--accent)}
+.C .bar .search{background:#0b1419;border-radius:6px;height:33px;width:clamp(150px,14vw,240px)}
+.cWork{display:grid;grid-template-columns:1fr clamp(300px,25vw,398px);min-height:calc(100dvh - 66px)}
+.cOrbit{padding:21px 25px 0;min-width:0;position:relative;background-image:radial-gradient(#5375802a .7px,transparent .8px);background-size:21px 21px}
+.cOrbit .pills{background:#0b1318;border:1px solid var(--line);gap:3px}
+.C .pills button{font-family:inherit;padding:6px 13px}
+.C .pills button.active{background:var(--tint);color:var(--accent)}
+.cOrbit h1{font-size:20px;font-weight:600;letter-spacing:.2px}
+.C .select{background:#0c171c;border-radius:6px;padding:8px 11px}
+.C .criteria{margin-bottom:0}
+#space{width:100%;height:calc(100dvh - 205px);min-height:475px;max-height:1250px;display:block;cursor:crosshair;touch-action:none}
+.cFoot{display:flex;gap:18px;justify-content:space-between;align-items:center;color:var(--sub);padding:10px 0 18px;font-size:12px;flex-wrap:wrap;border-top:1px solid var(--line)}
+.cFoot .scale{display:inline-block;height:6px;width:100px;background:linear-gradient(90deg,#50d6c4,#7aaff3,#ab8afc,#f2bc75);border-radius:1px}
+.inspectC{background:#0e171c;border-left:1px solid var(--line);padding:25px clamp(19px,2vw,33px) 98px}
+.inspectC .mono{font-family:var(--mono)}
+.inspectC .bigip{font:530 clamp(20px,1.75vw,30px)/1.4 var(--mono);letter-spacing:-1.2px}
+.inspectC .heroVal{display:flex;align-items:baseline;gap:10px;color:var(--accent);margin:8px 0}
+.heroVal b{font-weight:460;font-size:clamp(36px,3.4vw,62px);letter-spacing:-2px;line-height:1.14}
+.inspectC .tag{font-size:12px}
+.inspectC .data{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:17px 0 22px;border-block:1px solid var(--line);margin:20px 0}
+.inspectC .data b{font-family:var(--mono);font-size:16px;font-weight:500;display:block;margin-top:5px;letter-spacing:-.4px}
+.inspectC .split .lined{padding:8px 9px}
+.inspectC .split{display:flex;gap:8px;margin:17px 0 25px}
+.C button.lined{border-color:#31454f}
+.inspectC .rankIP{justify-content:space-between;width:100%;padding:9px 6px;font:12px var(--mono);border-radius:4px}
+.inspectC .rankIP.active{color:var(--accent);background:var(--tint)}
+.C .time{color:#b8c8cf}
+.epoch{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:10px 0 0}
+.epoch button{font-family:var(--mono);font-size:12px;padding:8px;border:1px solid var(--line);border-radius:6px;color:var(--sub)}
+.epoch button.active{border-color:var(--accent);color:var(--accent);background:var(--tint)}
+.backdrop{display:grid;place-items:center;position:fixed;inset:0;z-index:60;background:#0b101c4a;backdrop-filter:blur(4px);padding:18px}
+.panel{background:var(--paper);width:min(475px,100%);max-height:90dvh;border:1px solid var(--line);border-radius:18px;box-shadow:0 20px 80px #06091132;padding:23px;overflow:auto}
+.panel.wide{width:min(890px,100%)}
+.panel h2{font-size:19px}
+.panel>header{margin-bottom:18px}
+.panel .sub{color:var(--sub);font-size:13px;margin-bottom:14px}
+.panel label{display:block;margin:12px 0 7px;font-weight:550;font-size:13px}
+.panel input,.panel textarea{padding:11px;outline:none;background:var(--bg);border:1px solid var(--line);border-radius:8px;width:100%;font-size:14px}
+.panel textarea{font-family:var(--mono);font-size:13px;resize:vertical;min-height:125px;line-height:1.6;white-space:pre}
+.panel footer{display:flex;gap:8px;justify-content:flex-end;margin-top:21px;flex-wrap:wrap}
+.panel .field{border-block:1px solid var(--line);padding:15px 0;margin:14px 0}
+.panel .groupRow{padding:9px 0;border-bottom:1px solid var(--line)}
+.panel .groupRow button:first-child{min-width:0;flex:1;justify-content:flex-start;text-align:left;padding-left:0;white-space:normal;overflow-wrap:anywhere}
+.panel .groupRow button:first-child span{overflow-wrap:anywhere}
+.panel input:focus,.panel textarea:focus{border-color:var(--accent);box-shadow:0 0 0 2px var(--tint)}
+.panel .statRow{display:flex;align-items:center;justify-content:space-between;padding:13px 0;gap:12px}
+.panel .statRow+.statRow{border-top:1px solid var(--line)}
+.panel .deviceRow{display:grid;grid-template-columns:1fr 1fr;gap:10px;padding:14px 0;border-top:1px solid var(--line)}
+.panel .deviceRow .mono{text-align:right}
+.panel .hint{font-size:12px;color:var(--sub);line-height:1.7}
+.panel .meter{height:5px;border-radius:4px;background:var(--wash);margin:7px 0 12px;overflow:hidden}
+.panel .meter i{height:100%;background:var(--accent);display:block;border-radius:4px}
+.panel .compare td,.panel .compare th{padding-inline:10px}
+.panel .compare td:first-child{text-align:left;color:var(--sub)}
+.panel .compare tbody td{font-family:var(--mono)}
+.panel .compare td:first-child{font-family:inherit}
+.panel .compare td button{padding:4px;font-size:12px}
+.compareStrip{position:fixed;bottom:19px;left:22px;padding:8px 11px;z-index:27;background:var(--paper);border:1px solid var(--line);box-shadow:0 5px 20px #1e20311f;border-radius:13px}
+.compareStrip button{font-size:12px}
+.compareStrip .primary{padding:7px 12px}
+.compareStrip .mono{font-size:12px}
+#portal:empty{display:none}
+button.danger{color:#ca5237}
+@media(max-width:1140px){
+ .bar{gap:10px}.bar .brand{margin-right:4px}.mainA{padding-left:24px;padding-right:24px}.B th,.B td{padding-inline:7px}
+ .B .work{grid-template-columns:minmax(0,1fr) 235px}.B .subnetList{padding-inline:13px}.B .tableTop{padding:14px}.B .bar .title{display:none}.B .bar .divider{display:none}
+ .cards button{padding:14px 12px}.cards{gap:10px}.hero{gap:22px}.shell{grid-template-columns:207px minmax(0,1fr)}.side{padding-inline:12px}
+ .C .bar{gap:10px;padding-inline:20px}.C .bar .title,.C .bar .divider,.C .bar .time{display:none}
+ .C .cOrbit{padding-inline:18px}.C .cFoot{gap:10px}.compactHide{display:none}
+ .headtext{flex-wrap:wrap;gap:3px}.headtext .time{margin-left:6px}
+}
+@media(max-width:955px){
+ .shell{display:block}.side{display:none}.mobileOnly{display:inline-flex}.mainA{padding-top:20px}.kpis{margin:24px 0}
+ .B .work{display:flex;flex-direction:column}.B .block{width:100%}.B .subnetList{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px}.subnetList>h2,.subnetList>p,.subnetList .proof{grid-column:1/-1}
+ .B .bar .brand,.C .bar .brand{margin:0}.bar{gap:7px}.B .bar .navLink span:not(.count),.C .bar .navLink span:not(.count){display:none}
+ .cards .symbol{height:30px;width:30px}.cards .symbol .ic{width:17px;height:17px}.B .hero{grid-template-columns:1fr 41%;gap:17px}
+ .cWork{grid-template-columns:1fr 264px}.cOrbit .space{flex-wrap:wrap}.inspectC{padding-inline:15px}.C .cFoot{font-size:11px}.C .bar .brand{font-size:16px}
+ .B .search{width:175px}.inspectC .rankIP{font-size:11px}.cOrbit .pills button{padding:5px 9px}
+ .tableTop{flex-wrap:wrap}.mainA .kpi{padding-left:17px}.mainA .kpi:first-child{padding:0}
+}
+@media(max-width:735px){
+ :root{--pad:15px}.mainA{padding:17px var(--pad) 135px}.headtext{align-items:flex-start;flex-direction:column}.headtext .time{margin-left:0;font-size:12px}.topA{gap:6px;align-items:center}
+ h1{font-size:24px}.topA .actions{gap:5px}.topA .actions button{padding:7px 10px;height:34px}.topA .actions button span{display:none}
+ .kpi .metric{font-size:22px}.kpi .metric span{font-size:12px}.kpi .row{font-size:12px}.chartbox{padding:13px}.chartbox .space{flex-wrap:wrap}.chartbox .legend{gap:10px}
+ .bar{min-height:56px;padding:0 13px;gap:7px}.bar .navLink{padding:7px}.bar .brand{font-size:15px}.B .bar .time{display:none}
+ .B .hero{grid-template-columns:1fr;gap:14px;padding:17px 18px}.hero .cta{margin-top:10px}.hero .matrixSide canvas{height:90px}.hero h1{font-size:24px}.hero p{font-size:12px}
+ .B main{padding-top:15px;padding-bottom:130px}.cards{grid-template-columns:1fr 1fr}.cards button{padding:12px}.cards strong{font-size:22px}.cards{margin:12px 0}.B .tableTop{gap:12px;padding:13px}.B .tableTop h2{max-width:56vw}
+ .tableTop{gap:10px;margin-top:20px}.tableTop .controls{flex:1 0 100%;flex-wrap:wrap;gap:6px}.tableTop .search{flex:1;height:34px}
+ .cWork{display:block}.C .bar{min-height:0;height:auto;padding:12px;flex-wrap:wrap;gap:5px}.C .bar .search{order:6;width:100%;margin-top:5px}
+ #space{height:65dvh;min-height:380px;max-height:610px}.C .cOrbit{padding:16px 12px 0}.C .cFoot{justify-content:center;gap:11px;padding:10px 0 14px}.cOrbit h1{font-size:17px}
+ .inspectC{padding:20px 20px 130px;border:0;border-top:1px solid var(--line)}.inspectC .heroVal{margin:7px 0}.inspectC .data{grid-template-columns:1fr 1fr 1fr}
+ #switch{right:12px;bottom:12px;border-radius:14px;padding:4px}#switch button{font-size:12px;height:34px;padding:0 10px;gap:5px}
+ .compareStrip{bottom:65px;left:auto;right:12px}.panel{padding:18px;border-radius:13px}.compareStrip .pickedIp{display:none}.backdrop{padding:10px}
+ .actions .mobileOnly{display:inline-flex}.C .bar .primary{font-size:12px;padding:7px 10px}.B .bar .brand,.C .bar .brand{gap:6px}.C .bar .divider{display:none}
+}
+@media(max-width:540px){
+ .kpis{grid-template-columns:1fr 1fr;gap:18px 0}.kpis .kpi:nth-child(3){border-left:0;padding-left:0}.kpi .metric{margin-top:5px;font-size:25px}.kpi .metric span{font-size:13px}.chartbox .legend{order:3;flex-basis:100%}.chartbox .space{gap:8px}
+ .sideHide{display:none}.B .bar .title{display:none}.B .hero h1{font-size:21px}.B .subnetList{display:block}.C .bar .navLink{padding:5px}
+ .C .bar .navLink .count{display:none}.C .inspectC .data{grid-template-columns:1fr 1fr}.B .bar .mark,.C .bar .mark{gap:2px}.mark i{width:3px}
+ .chartbox h2{font-size:14px}.pills button{padding:5px 8px}.topA .actions{gap:4px}.topA .actions button{padding:7px 8px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+<style>
+.gate{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.gateTabs{display:flex;align-items:center;gap:3px;max-width:100%;flex-wrap:wrap}
+.gateTabs button,.gateTools button{font-size:12.5px;gap:5px;padding:7px 10px;color:var(--sub);font-weight:510}
+.gateTabs button span{font-variant-numeric:tabular-nums;font-size:12px;margin-left:1px;opacity:.86}
+.gateTabs .active{background:var(--tint);color:var(--accent)}
+.gateTabs .active[data-v=up],.gateTabs .active[data-v=clean]{background:#e3f1e9;color:#187055}
+.gateTabs .active[data-v=review]{background:#f9ecdc;color:#9f531c}
+.gateTools{gap:1px}.gateTools .copyUp{color:var(--ink)}.gateTools .icon{padding:6px}
+.mainA .gate{margin-top:17px;padding-bottom:13px;border-bottom:1px solid var(--line)}
+.mainA .kpis{margin:22px 0 23px}
+.B .gate{padding:9px 12px;background:var(--paper);border:1px solid var(--line);border-radius:12px;margin:0 0 14px}
+.B .gateTabs .active{background:var(--heavy);color:var(--on)}
+.C .gate{align-items:center;margin-top:13px}
+.C .gateTabs button{font-size:12px;padding:6px 8px}
+.C .gateTools button{font-size:12px}
+.C .gateTabs .active{background:var(--tint);color:var(--accent)}
+.C #space{height:calc(100dvh - 245px)}
+.cellDelta{display:inline-flex;gap:4px;font-size:12px;color:var(--sub)}
+[data-mode=B] td .statusonly{display:inline-flex;gap:4px}
+[data-mode=C] .gateTabs .active[data-v=review]{background:#432e18;color:#f2bc75}
+@media(max-width:1080px){.gateTabs button,.gateTools button{font-size:12px;padding:6px 8px}.gateTabs .ic{display:none}.gateTabs{gap:1px}}
+@media(max-width:735px){.gate{gap:4px}.mainA .gate{padding-bottom:6px;margin-top:13px}.gateTabs{width:100%;justify-content:space-between}.gateTabs button{padding:6px}.gateTools{margin-left:auto}.C #space{height:61dvh}.C .gateTabs button{padding:5px}.C .gate{margin-top:8px}}
+@media(max-width:475px){.gateTabs button,.C .gateTabs button{flex-direction:column;gap:2px;flex:1;padding-inline:4px;min-width:0;font-size:11.5px}.gateTabs button span{font-size:14px;font-weight:580}.B .gate{padding:7px 5px}.mainA .kpis{margin-top:15px}.C .gateTabs button span{font-size:13px}.gateTools button{padding-block:4px}.gateTabs button.active .ic{display:none}}
+</style>
+<style>
+.dense .kpis,.dense .chartbox{display:none}
+.dense td{height:33px}
+.dense .tableTop{margin-top:12px}
+.tableTop{scroll-margin-top:12px}
+#tableBlock{scroll-margin-top:14px}
+#tableBlock .tablewrap{max-height:calc(100dvh - 198px);min-height:115px;scrollbar-width:thin}
+#tableBlock thead{position:sticky;top:0;z-index:3}
+#tableBlock td:first-child{position:sticky;left:0;background:var(--paper);z-index:1}
+#tableBlock td:nth-child(2){position:sticky;left:32px;z-index:1;background:var(--paper)}
+#tableBlock tr:hover td:first-child,#tableBlock tr:hover td:nth-child(2){background:var(--hover)}
+#tableBlock th:first-child{position:sticky;left:0;z-index:4}
+#tableBlock th:nth-child(2){position:sticky;left:32px;z-index:4}
+#tableBlock .tablewrap{scroll-padding-top:40px}
+#switch{transition:opacity .2s}
+.gateTools .copyUp{white-space:nowrap}
+@media(min-width:956px) and (max-width:1230px){.mainA .gateTabs button{font-size:12px;padding:6px 8px}.mainA .gateTabs .ic,.C .gateTabs .ic{display:none}.gateTools .copyUp{font-size:12px;padding-inline:6px}}
+@media(max-height:640px) and (min-width:540px){
+ .mainA .gate{flex-wrap:nowrap;margin-top:10px;padding-bottom:8px}.gateTools .copyUp{font-size:11px;padding-inline:4px}.gateTools .ic{height:13px;width:13px}
+ .mainA .gateTabs button,.B .gateTabs button,.C .gateTabs button{font-size:11.5px;padding:6px 5px}
+ .tableTop .controls{flex:0 1 auto}.B .bar,.C .bar{min-height:45px;flex-wrap:nowrap}.C .bar .search{order:0;width:140px;margin:0}
+ .B .hero{grid-template-columns:1fr 40%;gap:10px;padding:14px}.B .hero h1{font-size:17px;margin-top:4px}.B .eyebrow,.hero p,.matrixSide .space{font-size:11px}
+ .B .hero .cta{font-size:12px;padding:6px 9px;margin:6px 0 0}.B .cards{grid-template-columns:repeat(4,1fr);gap:8px;margin-block:10px}.B .cards button{padding:9px 11px}.cards strong{font-size:18px}.cards .cap{font-size:11px}.cards .symbol{width:24px;height:24px}.B .tableTop{padding:9px}.B .gate{margin-bottom:9px}
+ .C #space{height:calc(100dvh - 187px);min-height:270px}.C .cOrbit{padding-top:10px}.C .gate{margin-top:7px}.C .cFoot{justify-content:flex-start;width:70%}
+}
+@media(max-width:540px){.C #space{min-height:300px;height:clamp(300px,50dvh,415px)}.bar .brand{font-size:14px}.C .bar button.primary{padding-inline:9px}.C .bar button.navLink{padding:4px}.compareStrip{max-width:calc(100% - 24px)}}
+</style>
+<style>
+.brand img{display:block;width:33px;height:33px;flex-shrink:0}
+button.brand,.side button.brand{background:transparent;display:flex;font-size:17px;padding:0 2px;gap:8px;font-weight:640;color:inherit}
+button.brand:hover,.side button.brand:hover{background:transparent;opacity:.78}
+.side button.brand{margin-inline:8px}
+.brand .ic{opacity:.64}
+button.brand:focus-visible{outline-color:currentColor}
+.iconsList{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.iconsList button{display:grid;justify-items:center;gap:7px;font-size:12px;padding:14px 8px;background:var(--wash);border:1px solid transparent;border-radius:10px}
+.iconsList img{width:44px;height:44px}
+.iconsList button:hover,.iconsList button.active{border-color:var(--accent);background:var(--tint);color:var(--accent)}
+.warning{color:#c6752b}
+.C .warning{color:#fdc38e}
+.panel a{color:var(--accent);text-decoration:underline}
+.panel input[hidden]{display:none}.panel input[type=checkbox]{width:auto;vertical-align:middle;margin-right:8px}.panel .continuity{line-height:1.7}
+.panel input[type=file]{font-size:13px}
+#switch .switchAction{padding:0 10px;color:#e6e7eb;height:37px}
+#switch .switchAction .ic{width:16px;height:16px}
+#switch .switchAction img{width:23px;height:23px}
+#switch .switchSpace{width:1px;height:17px;background:#ffffff29;margin-inline:1px}
+.gate .copyUp{font-size:12px;padding-inline:7px}
+.cFoot>*{white-space:nowrap}
+.side .importBtn{color:var(--accent)}
+.clockline{display:flex;align-items:center;gap:6px}
+input[hidden]{display:none!important}
+.B .bar .title,.C .bar .title{white-space:nowrap}
+@media(max-width:1100px){
+ .C .bar .time{display:none}
+ .side button.brand{gap:6px;font-size:16px}
+}
+@media(max-width:740px){button.brand{font-size:14px;gap:5px}.brand .ic{display:none}.brand img{width:27px;height:27px}.C .bar .brand{font-size:14px}.B .bar .navLink,.C .bar .navLink{padding:6px}
+ #switch .switchAction{height:33px;padding-inline:8px}.C .bar .primary,.B .bar .primary{padding:8px}
+}
+@media(max-width:540px){.B .bar,.C .bar{gap:3px}.B .bar button.primary .ic,.C .bar button.primary .ic{display:none}.C .bar .brand,.B .bar .brand{gap:4px;font-size:14px}
+ #switch button{padding:0 9px;gap:5px}.tableTop .controls{gap:6px}.bar .count{display:none}
+ .C .bar .brand span,.B .bar .brand span{letter-spacing:-.8px}
+ .mainA .actions{gap:4px}.mainA .actions button{padding:7px}
+}
+@media(max-width:374px){.B .bar button.brand span,.C .bar button.brand span{display:none}#switch .switchAction{padding-inline:5px}.headtext h1{font-size:20px}.mainA .actions button{padding:5px}.mainA .topA{flex-wrap:wrap}}
+</style>
+
+<style>
+@media(max-width:520px){
+ .topA{display:grid;grid-template-columns:1fr auto;align-items:start;position:relative;padding-bottom:26px}
+ .topA .headtext .time{position:absolute;left:0;bottom:0}
+ .topA .headtext{align-self:center}
+ .topA .actions button{padding-inline:6px}
+ .topA .actions{gap:4px}
+ .mainA .tableTop .controls{flex-wrap:wrap}
+ .B .bar,.C .bar{flex-wrap:wrap}
+}
+@media(max-width:360px){.mainA .kpi .metric{font-size:21px}.topA .actions button .ic{width:15px}.topA .actions .primary{font-size:11px}.topA .actions .primary .ic{display:none}}
+</style>
+</head>
+<body data-mode="A">
+<div id="app"></div>
+<nav id="switch" aria-label="切换界面设计"></nav>
+<div id="portal"></div><div role="status" id="toast" hidden></div><div id="tip" hidden></div>
+<script>
+'use strict';
+let source = {"title":"RIPE Atlas K 根服务器 IPv4 Ping 历史样本","sourceURL":"https://atlas.ripe.net/api/v2/measurements/1001/","attribution":"数据来自 RIPE NCC 的 RIPE Atlas 公开内置测量 1001。适用 RIPE Atlas 服务条款 v3.5 第 4.5 条。","times":["2026-01-15T01:00:00Z","2026-01-15T10:00:00Z"],"target":"193.0.14.129","samples":[[1,[18,18,15.09,17.05,14.44,34.57,4.33,0.0],[36,36,15.14,16.98,14.44,34.57,4.1,0.0],["正常","正常"]],[9,[18,18,9.92,12.13,9.48,29.2,5.41,0.0],[36,36,10.0,11.42,9.48,29.2,3.94,0.0],["正常","正常"]],[14,[18,18,35.64,36.63,35.64,38.04,0.57,0.0],[36,36,36.21,36.58,35.4,38.27,0.67,0.0],["正常","正常"]],[20,[18,18,13.3,13.59,12.4,15.77,0.92,0.0],[36,36,13.21,13.67,12.4,15.9,0.88,0.0],["正常","正常"]],[28,[18,18,69.15,71.59,67.41,116.12,11.3,0.0],[36,36,70.54,70.19,66.97,116.12,8.16,0.0],["正常","正常"]],[37,[18,18,20.42,20.66,20.25,23.03,0.62,0.0],[36,36,20.66,20.61,20.23,23.03,0.46,0.0],["正常","正常"]],[40,[18,18,23.33,23.27,22.94,23.69,0.23,0.0],[36,36,23.23,23.8,22.92,44.22,3.46,0.0],["正常","正常"]],[45,[18,18,13.06,13.79,13.06,14.39,0.33,0.0],[36,36,15.53,14.49,13.06,34.51,3.43,0.0],["正常","正常"]],[46,[18,18,17.47,18.07,16.63,21.93,1.32,0.0],[36,36,16.26,17.53,15.92,21.93,1.27,0.0],["正常","正常"]],[51,[18,18,5.34,6.0,4.35,23.02,4.15,0.0],[36,36,4.23,5.28,3.95,23.02,3.04,0.0],["正常","正常"]],[55,[18,18,7.38,7.64,5.99,9.0,0.77,0.0],[36,36,6.4,7.89,5.99,16.31,1.61,0.0],["正常","正常"]],[60,[18,18,12.03,12.43,11.25,21.36,2.2,0.0],[36,36,11.96,12.28,11.21,21.36,1.64,0.0],["正常","正常"]],[81,[18,18,12.44,12.76,10.26,20.1,2.8,0.0],[36,36,11.42,13.98,10.26,24.94,3.65,0.0],["正常","正常"]],[86,[18,18,195.39,196.02,192.69,210.19,4.22,0.0],[36,36,202.58,200.61,192.69,223.19,6.97,0.0],["正常","正常"]],[92,[18,18,2.76,3.93,2.54,20.62,4.06,0.0],[36,36,2.72,3.39,2.54,20.62,2.93,0.0],["正常","正常"]],[95,[18,18,24.46,25.04,23.8,35.12,2.46,0.0],[36,36,24.28,24.77,23.8,35.12,1.78,0.0],["正常","正常"]],[116,[18,18,21.12,20.22,19.02,21.75,0.82,0.0],[36,36,20.31,20.3,19.02,21.75,0.69,0.0],["正常","正常"]],[125,[18,18,80.23,79.16,73.07,87.87,3.26,0.0],[36,36,76.09,78.08,73.07,87.87,3.31,0.0],["正常","正常"]],[126,[18,18,21.12,21.17,20.95,21.47,0.13,0.0],[36,36,21.59,21.27,20.95,21.91,0.22,0.0],["正常","正常"]],[127,[18,18,51.31,30.84,25.98,51.31,5.59,0.0],[36,36,26.99,32.62,24.87,67.16,10.12,0.0],["正常","正常"]],[141,[18,18,4.39,4.48,4.02,5.06,0.27,0.0],[36,36,4.89,4.62,4.02,5.59,0.32,0.0],["正常","正常"]],[164,[18,18,19.48,20.19,18.07,26.92,2.41,0.0],[36,36,17.92,20.66,15.89,34.92,3.6,0.0],["正常","正常"]],[175,[18,18,2.94,3.01,2.69,3.42,0.22,0.0],[36,36,3.17,3.22,2.69,7.42,0.87,0.0],["正常","正常"]],[197,[18,18,48.87,49.91,48.72,56.39,1.94,0.0],[36,36,51.87,51.17,48.72,56.39,1.89,0.0],["正常","正常"]],[200,[18,18,1.09,1.27,1.05,1.69,0.18,0.0],[36,36,1.09,1.3,1.05,1.96,0.22,0.0],["正常","正常"]],[202,[18,18,181.99,180.28,174.89,188.3,2.68,0.0],[36,36,185.48,184.95,174.89,208.29,6.72,0.0],["正常","正常"]],[203,[18,18,313.62,314.14,313.62,314.73,0.29,0.0],[36,36,314.65,316.99,313.56,347.79,9.2,0.0],["正常","正常"]],[209,[18,18,8.49,8.52,7.8,9.22,0.39,0.0],[36,36,8.67,8.57,7.8,9.22,0.36,0.0],["正常","正常"]],[218,[18,18,18.62,22.61,18.41,89.57,16.24,0.0],[36,36,18.48,20.59,18.34,89.57,11.66,0.0],["正常","正常"]],[243,[18,18,49.1,53.28,45.73,81.13,12.21,0.0],[36,36,46.43,50.54,45.64,81.13,9.08,0.0],["正常","正常"]],[258,[18,18,46.68,71.65,43.65,488.22,101.06,0.0],[36,36,57.57,68.41,43.65,488.22,71.91,0.0],["正常","正常"]],[273,[18,18,6.88,6.58,6.4,6.92,0.17,0.0],[36,36,6.79,6.58,6.34,6.94,0.18,0.0],["正常","正常"]],[281,[18,18,73.08,73.11,72.12,73.87,0.55,0.0],[36,36,73.36,73.03,71.59,74.31,0.64,0.0],["正常","正常"]],[285,[18,18,18.54,18.97,18.43,20.18,0.54,0.0],[36,36,18.46,18.99,18.43,20.51,0.6,0.0],["正常","正常"]],[298,[18,18,15.21,16.55,14.67,23.06,1.91,0.0],[36,36,17.83,16.57,14.67,23.06,1.71,0.0],["正常","正常"]],[307,[18,18,209.14,209.69,200.22,226.38,5.55,0.0],[36,36,208.61,208.85,200.22,226.38,4.25,0.0],["正常","正常"]],[329,[18,18,30.45,30.51,30.12,31.15,0.3,0.0],[36,36,30.23,30.46,30.1,31.15,0.27,0.0],["正常","正常"]],[345,[18,18,204.79,205.8,197.78,211.65,3.5,0.0],[36,36,207.8,207.62,197.78,218.82,3.86,0.0],["正常","正常"]],[363,[18,18,13.38,16.52,13.38,27.88,3.23,0.0],[36,36,14.86,16.42,13.38,27.88,2.65,0.0],["正常","正常"]],[371,[18,18,5.1,5.51,4.31,8.02,1.03,0.0],[36,36,4.98,5.69,4.31,8.02,1.12,0.0],["正常","正常"]],[373,[18,18,23.91,23.94,23.7,24.4,0.18,0.0],[36,36,23.79,23.9,23.7,24.4,0.17,0.0],["正常","正常"]],[378,[18,18,30.31,30.36,30.26,30.54,0.1,0.0],[36,36,30.57,30.48,30.26,31.21,0.22,0.0],["正常","正常"]],[385,[18,18,7.29,6.86,6.39,7.5,0.29,0.0],[36,36,6.89,6.92,5.55,7.71,0.4,0.0],["正常","正常"]],[416,[18,18,10.07,10.42,9.49,12.36,0.68,0.0],[36,36,10.03,10.32,9.36,12.36,0.57,0.0],["正常","正常"]],[417,[18,18,1.38,1.63,1.23,3.51,0.5,0.0],[36,36,1.14,2.18,1.14,20.59,3.14,0.0],["正常","正常"]],[428,[18,18,27.59,27.74,27.39,29.47,0.46,0.0],[36,36,27.69,28.7,27.39,64.54,6.07,0.0],["正常","正常"]],[429,[18,17,38.51,38.72,38.29,39.3,0.3,5.56],[36,34,45.93,42.93,38.29,59.1,4.73,5.56],["正常","正常"]],[430,[18,18,21.71,10.7,7.03,27.26,5.59,0.0],[36,36,8.16,9.37,7.03,27.26,4.19,0.0],["正常","正常"]],[438,[18,18,13.3,16.79,13.3,19.85,2.2,0.0],[36,36,14.12,17.15,13.3,26.93,2.67,0.0],["正常","正常"]],[453,[18,18,50.07,74.46,45.16,550.56,115.48,0.0],[36,36,45.99,60.33,45.16,550.56,82.87,0.0],["正常","正常"]],[459,[18,18,21.03,21.94,20.69,39.87,4.35,0.0],[36,36,20.98,21.44,20.67,39.87,3.12,0.0],["正常","正常"]],[475,[18,18,4.73,5.04,3.99,5.79,0.46,0.0],[36,36,5.52,4.97,3.99,5.79,0.5,0.0],["正常","正常"]],[504,[18,18,46.77,46.69,46.05,47.97,0.49,0.0],[36,36,46.97,47.28,46.05,65.07,3.05,0.0],["正常","正常"]],[545,[18,18,84.28,84.23,83.85,84.73,0.23,0.0],[36,36,86.04,85.16,83.85,86.84,0.97,0.0],["正常","正常"]],[555,[18,18,24.13,24.37,24.11,24.83,0.22,0.0],[36,36,43.25,34.02,24.11,46.49,9.67,0.0],["正常","正常"]],[567,[18,18,32.15,31.71,31.06,32.52,0.44,0.0],[36,36,33.06,32.13,31.06,40.93,1.6,0.0],["正常","正常"]],[572,[18,18,9.12,11.62,8.41,40.77,7.16,0.0],[36,36,9.33,10.96,8.0,40.77,5.2,0.0],["正常","正常"]],[583,[18,18,48.15,49.07,48.15,49.45,0.29,0.0],[36,36,49.04,49.16,48.15,49.79,0.33,0.0],["正常","正常"]],[587,[18,18,14.86,15.54,12.32,30.85,4.24,0.0],[36,36,15.81,15.95,12.32,30.85,3.44,0.0],["正常","正常"]],[593,[18,18,1.19,1.42,1.13,2.37,0.37,0.0],[36,36,1.14,1.41,1.13,2.37,0.32,0.0],["正常","正常"]],[604,[18,18,42.47,46.33,41.87,93.91,12.54,0.0],[36,36,45.74,46.51,41.87,93.91,9.07,0.0],["正常","正常"]],[611,[18,18,52.43,52.53,52.04,53.24,0.39,0.0],[36,36,49.47,51.17,49.22,53.24,1.42,0.0],["正常","正常"]],[617,[18,18,11.01,11.24,10.97,11.86,0.23,0.0],[36,36,11.01,13.22,10.97,79.87,11.27,0.0],["正常","正常"]],[619,[18,18,24.44,27.46,18.86,43.1,6.55,0.0],[36,36,17.62,24.8,16.55,43.1,6.49,0.0],["正常","正常"]],[645,[18,18,52.58,54.36,52.22,83.82,7.15,0.0],[36,36,52.42,53.55,52.22,83.82,5.13,0.0],["正常","正常"]],[650,[18,18,10.17,10.71,9.48,24.26,3.29,0.0],[36,36,10.74,10.41,9.48,24.26,2.36,0.0],["正常","正常"]],[652,[17,17,82.15,82.67,80.5,88.71,2.19,0.0],[35,35,49.53,66.17,49.05,88.71,16.26,0.0],["正常","正常"]],[656,[18,18,12.34,12.45,12.29,12.79,0.13,0.0],[36,36,12.4,12.95,12.28,30.45,2.96,0.0],["正常","正常"]],[657,[18,18,18.16,18.57,17.93,19.43,0.42,0.0],[36,36,18.87,18.52,17.93,19.43,0.38,0.0],["正常","正常"]],[667,[18,18,4.6,4.7,4.3,5.49,0.33,0.0],[36,36,4.61,4.63,4.3,5.49,0.27,0.0],["正常","正常"]],[674,[18,18,1.37,1.48,1.24,1.75,0.12,0.0],[36,36,1.54,1.51,1.22,1.87,0.15,0.0],["正常","正常"]],[677,[18,18,1.89,1.9,1.85,1.95,0.03,0.0],[36,36,2.12,1.93,1.84,2.45,0.11,0.0],["正常","正常"]],[689,[18,18,229.96,229.92,227.26,233.55,1.27,0.0],[36,36,226.39,229.62,223.44,248.0,4.45,0.0],["正常","正常"]],[691,[18,18,24.97,25.25,24.27,28.81,1.16,0.0],[36,36,38.16,25.72,24.27,38.16,2.35,0.0],["正常","正常"]],[697,[18,18,30.93,30.56,30.26,30.99,0.25,0.0],[36,36,30.88,30.63,30.26,31.11,0.27,0.0],["正常","正常"]],[704,[18,18,12.23,13.56,11.22,27.65,4.26,0.0],[36,36,12.52,13.05,11.22,27.65,3.08,0.0],["正常","正常"]],[706,[18,18,74.17,107.88,74.17,138.23,15.94,0.0],[36,34,134.61,110.91,74.17,138.23,15.17,5.56],["正常","正常"]],[724,[18,18,35.42,35.35,35.11,35.75,0.19,0.0],[36,36,35.55,35.37,35.11,35.75,0.17,0.0],["正常","正常"]],[746,[18,18,47.12,47.38,47.12,47.85,0.26,0.0],[36,36,47.39,47.5,47.12,51.06,0.64,0.0],["正常","正常"]],[751,[18,18,2.7,14.65,1.12,148.82,37.89,0.0],[36,36,1.12,8.07,1.12,148.82,27.59,0.0],["正常","正常"]],[753,[18,18,22.16,21.26,20.71,22.85,0.61,0.0],[36,36,21.57,21.91,20.71,46.87,4.25,0.0],["正常","正常"]],[755,[18,18,30.67,31.0,30.43,33.07,0.61,0.0],[36,36,31.12,31.13,30.43,33.07,0.49,0.0],["正常","正常"]],[763,[18,18,23.83,20.0,18.88,23.83,1.05,0.0],[36,36,19.82,20.11,18.88,29.89,1.85,0.0],["正常","正常"]],[764,[18,18,3.16,1.59,1.21,3.16,0.42,0.0],[36,36,1.13,1.53,1.13,3.16,0.34,0.0],["正常","正常"]],[767,[18,18,16.41,17.25,16.25,27.39,2.48,0.0],[36,36,16.52,17.2,16.25,27.39,2.16,0.0],["正常","正常"]],[769,[18,18,21.34,21.82,21.15,22.61,0.42,0.0],[36,36,21.7,22.47,21.11,37.12,2.93,0.0],["正常","正常"]],[775,[18,18,7.42,7.76,7.31,8.43,0.28,0.0],[36,36,7.71,7.71,7.3,8.43,0.26,0.0],["正常","正常"]],[790,[18,18,14.28,14.35,13.76,14.97,0.32,0.0],[36,36,13.86,14.32,13.76,14.97,0.33,0.0],["正常","正常"]],[801,[18,18,70.94,70.36,68.22,75.43,1.79,0.0],[36,36,70.7,70.16,66.92,75.43,1.68,0.0],["正常","正常"]],[812,[18,18,4.98,5.06,4.81,5.36,0.17,0.0],[36,36,5.06,5.08,4.81,5.53,0.19,0.0],["正常","正常"]],[829,[18,18,7.4,7.55,7.4,7.91,0.15,0.0],[36,36,7.68,7.66,7.4,8.11,0.17,0.0],["正常","正常"]],[839,[18,18,9.2,9.14,8.85,9.73,0.3,0.0],[36,36,9.4,9.22,8.85,9.79,0.3,0.0],["正常","正常"]],[842,[18,18,27.58,27.99,27.09,40.07,2.93,0.0],[36,36,27.59,27.75,27.01,40.07,2.12,0.0],["正常","正常"]],[846,[18,18,16.42,16.5,16.38,16.97,0.12,0.0],[36,36,16.58,16.5,16.36,16.97,0.11,0.0],["正常","正常"]],[847,[18,18,10.83,11.02,10.83,11.33,0.15,0.0],[36,36,11.36,11.22,10.83,12.2,0.35,0.0],["正常","正常"]],[851,[18,18,21.53,22.26,19.94,23.21,0.68,0.0],[36,36,22.49,22.11,19.07,23.21,0.82,0.0],["正常","正常"]],[853,[18,18,7.34,7.38,6.74,8.28,0.4,0.0],[36,36,6.93,7.37,6.74,8.28,0.37,0.0],["正常","正常"]],[858,[18,18,1.77,1.57,1.17,2.16,0.27,0.0],[36,36,1.42,1.51,1.17,2.16,0.25,0.0],["正常","正常"]],[859,[18,18,56.49,56.5,55.66,63.12,1.63,0.0],[36,36,56.16,56.37,55.53,63.12,1.2,0.0],["正常","正常"]],[869,[18,18,22.97,23.05,22.9,23.27,0.12,0.0],[36,36,23.07,23.57,22.9,37.53,2.37,0.0],["正常","正常"]],[870,[18,18,47.04,46.97,46.45,47.61,0.32,0.0],[36,36,46.68,47.92,46.45,79.82,5.4,0.0],["正常","正常"]],[879,[18,18,25.29,25.8,25.05,31.61,1.45,0.0],[36,36,25.25,25.63,25.05,31.61,1.07,0.0],["正常","正常"]],[882,[18,18,40.3,40.58,39.71,44.39,0.99,0.0],[36,36,40.75,41.54,39.4,78.25,6.26,0.0],["正常","正常"]],[889,[18,18,2.04,2.02,1.68,2.36,0.19,0.0],[36,36,2.14,2.16,1.68,3.42,0.3,0.0],["正常","正常"]],[890,[18,18,3.57,3.65,3.3,4.18,0.29,0.0],[36,36,3.73,3.72,3.3,5.24,0.38,0.0],["正常","正常"]],[896,[18,18,3.79,4.16,3.69,4.8,0.42,0.0],[36,36,3.99,4.53,3.63,23.76,3.27,0.0],["正常","正常"]],[898,[18,18,2.21,4.97,1.97,46.76,10.16,0.0],[36,36,2.11,4.11,1.94,46.76,7.78,0.0],["正常","正常"]],[901,[18,18,28.98,29.98,26.55,55.52,6.65,0.0],[36,36,27.5,29.8,26.39,55.52,6.08,0.0],["正常","正常"]],[910,[18,18,16.04,18.79,13.48,27.36,3.15,0.0],[36,36,26.69,18.85,13.48,27.36,2.93,0.0],["正常","正常"]],[911,[18,18,20.38,20.69,20.29,23.76,0.76,0.0],[36,36,20.52,21.36,20.29,40.54,3.36,0.0],["正常","正常"]],[914,[18,18,24.73,24.61,24.0,28.04,0.87,0.0],[36,36,24.53,24.49,24.0,28.04,0.64,0.0],["正常","正常"]],[916,[18,18,19.72,20.18,19.72,21.26,0.37,0.0],[36,36,19.79,20.11,19.67,21.26,0.33,0.0],["正常","正常"]],[928,[18,18,5.18,5.53,5.11,6.0,0.26,0.0],[36,36,5.6,5.59,5.11,6.32,0.27,0.0],["正常","正常"]],[933,[18,18,14.16,15.05,14.16,16.03,0.5,0.0],[36,36,14.99,15.05,14.1,16.41,0.49,0.0],["正常","正常"]],[938,[18,18,17.46,17.61,13.82,52.13,8.43,0.0],[36,36,17.75,16.45,13.15,52.13,6.2,0.0],["正常","正常"]],[946,[18,18,39.33,39.48,38.89,43.32,0.94,0.0],[36,36,39.21,39.36,38.82,43.32,0.7,0.0],["正常","正常"]],[949,[18,18,71.93,71.79,71.52,72.06,0.16,0.0],[36,36,71.77,72.19,71.52,78.2,1.06,0.0],["正常","正常"]],[964,[18,18,39.21,40.61,38.88,62.29,5.27,0.0],[36,36,39.03,40.12,38.86,62.29,3.83,0.0],["正常","正常"]],[974,[18,18,17.83,17.88,17.14,18.86,0.4,0.0],[36,36,17.65,17.91,17.14,18.86,0.41,0.0],["正常","正常"]],[991,[18,18,6.9,6.92,6.52,7.3,0.19,0.0],[36,36,7.02,6.97,6.52,7.3,0.19,0.0],["正常","正常"]],[999,[18,18,7.11,7.34,7.11,7.85,0.19,0.0],[36,36,7.05,7.52,7.05,11.17,0.66,0.0],["正常","正常"]],[1000,[18,18,17.03,11.23,7.75,17.03,2.57,0.0],[36,36,8.76,11.7,7.75,18.03,2.61,0.0],["正常","正常"]],[1008,[18,18,7.36,9.58,6.86,33.8,6.46,0.0],[36,36,7.24,8.47,6.47,33.8,4.71,0.0],["正常","正常"]],[1018,[18,18,11.58,13.42,11.33,20.39,2.49,0.0],[36,36,12.68,13.0,11.33,20.39,1.86,0.0],["正常","正常"]],[1033,[18,18,371.75,399.34,314.58,444.66,32.18,0.0],[35,34,445.27,456.6,314.58,619.08,71.58,2.86],["正常","正常"]],[1048,[18,18,26.07,27.76,25.38,60.77,8.01,0.0],[36,36,25.51,26.96,25.14,60.77,5.77,0.0],["正常","正常"]],[1050,[18,18,12.02,11.92,11.38,12.56,0.34,0.0],[36,36,11.83,11.91,11.38,12.59,0.34,0.0],["正常","正常"]],[1058,[18,18,215.55,207.8,204.67,215.55,2.4,0.0],[36,36,212.45,211.57,204.67,235.18,5.66,0.0],["正常","正常"]],[1078,[18,18,17.64,7.01,6.0,17.64,2.59,0.0],[36,36,6.73,6.72,5.95,17.64,1.87,0.0],["正常","正常"]],[1082,[18,18,22.13,19.81,18.66,22.13,0.93,0.0],[36,35,18.99,19.76,18.66,23.76,1.01,2.78],["正常","正常"]],[1095,[18,18,2.84,5.1,2.26,23.66,5.95,0.0],[36,36,22.03,5.34,2.26,23.66,5.98,0.0],["正常","正常"]],[1118,[18,18,107.97,108.91,106.49,111.12,1.35,0.0],[36,36,110.04,109.62,106.49,117.86,1.85,0.0],["正常","正常"]],[1121,[18,18,115.84,114.05,109.76,116.2,2.48,0.0],[36,36,115.99,114.94,109.76,117.1,1.99,0.0],["正常","正常"]],[1127,[18,18,30.68,31.65,30.68,32.85,0.59,0.0],[36,36,33.0,31.69,30.68,33.22,0.66,0.0],["正常","正常"]],[1137,[18,18,75.49,77.08,73.85,86.16,2.72,0.0],[36,36,76.01,76.44,73.85,86.16,2.06,0.0],["正常","正常"]],[1142,[18,18,194.35,144.32,136.21,194.35,12.46,0.0],[36,36,142.44,143.62,136.21,194.35,8.92,0.0],["正常","正常"]],[1147,[18,18,149.54,149.86,149.46,150.43,0.29,0.0],[36,36,153.23,151.69,149.46,154.06,1.85,0.0],["正常","正常"]],[1154,[18,18,7.9,8.47,7.83,12.16,0.94,0.0],[36,36,8.17,8.37,7.83,12.16,0.69,0.0],["正常","正常"]],[1160,[18,18,132.8,133.33,131.17,138.32,1.91,0.0],[36,36,141.08,137.31,131.17,145.09,4.35,0.0],["正常","正常"]],[1169,[18,18,88.65,88.81,88.35,89.69,0.34,0.0],[36,36,88.91,88.79,88.3,89.69,0.3,0.0],["正常","正常"]],[1174,[18,18,173.39,177.19,172.78,183.83,2.81,0.0],[36,36,173.51,177.68,172.78,205.81,5.35,0.0],["正常","正常"]],[1180,[18,18,55.84,55.34,54.49,55.98,0.38,0.0],[36,36,55.05,55.71,54.49,72.55,2.87,0.0],["正常","正常"]],[1188,[18,18,188.4,194.44,188.4,210.2,5.09,0.0],[36,36,206.64,197.75,188.4,210.2,5.3,0.0],["正常","正常"]],[1192,[18,18,278.73,281.92,278.73,287.91,2.17,0.0],[36,36,280.28,281.68,278.23,287.91,2.07,0.0],["正常","正常"]],[1205,[18,15,9.8,9.84,9.39,10.26,0.3,16.67],[36,33,9.77,9.8,9.39,10.33,0.29,8.33],["有丢包","正常"]],[1211,[18,18,38.66,26.88,25.81,38.66,2.87,0.0],[36,36,27.6,27.68,25.81,41.71,3.15,0.0],["正常","正常"]],[1212,[18,18,12.04,12.14,11.66,12.59,0.19,0.0],[36,36,12.0,12.2,11.33,13.32,0.3,0.0],["正常","正常"]],[1225,[18,18,10.39,10.55,9.81,11.72,0.48,0.0],[36,36,9.77,10.66,9.77,11.72,0.48,0.0],["正常","正常"]],[1226,[18,18,14.45,14.19,13.43,14.91,0.4,0.0],[36,36,13.81,14.27,13.43,15.0,0.41,0.0],["正常","正常"]],[1243,[18,18,11.06,13.26,10.81,24.56,3.08,0.0],[36,36,12.82,13.29,10.81,24.56,2.47,0.0],["正常","正常"]],[1245,[18,18,38.17,42.71,34.24,150.63,26.22,0.0],[36,36,36.36,38.88,33.59,150.63,18.94,0.0],["正常","正常"]],[1247,[18,18,20.47,20.33,18.04,23.5,1.37,0.0],[36,36,20.45,20.26,18.04,23.5,1.09,0.0],["正常","正常"]],[1252,[18,18,8.28,8.33,8.06,9.05,0.2,0.0],[36,36,8.18,8.36,8.06,9.05,0.21,0.0],["正常","正常"]],[1268,[18,18,8.45,8.45,8.1,9.1,0.23,0.0],[36,36,8.41,9.51,8.1,24.95,3.76,0.0],["正常","正常"]],[1276,[18,18,5.13,5.14,4.79,5.62,0.22,0.0],[36,36,5.08,5.13,4.79,5.62,0.23,0.0],["正常","正常"]],[1280,[18,18,15.6,15.97,15.22,16.75,0.39,0.0],[36,36,15.16,15.97,15.16,16.87,0.44,0.0],["正常","正常"]],[1286,[18,18,2.55,3.06,1.87,4.53,0.68,0.0],[36,36,3.98,3.14,1.87,4.8,0.67,0.0],["正常","正常"]],[1312,[18,18,27.44,31.1,27.43,87.38,13.65,0.0],[36,36,27.51,29.41,27.19,87.38,9.8,0.0],["正常","正常"]],[1314,[18,18,22.37,25.07,21.55,29.95,2.6,0.0],[36,36,22.5,24.4,20.8,29.95,2.42,0.0],["正常","正常"]],[1316,[18,18,21.49,21.79,21.32,22.51,0.36,0.0],[36,36,22.1,22.13,21.32,24.05,0.61,0.0],["正常","正常"]],[1318,[18,18,40.27,30.4,24.82,42.24,4.81,0.0],[36,36,25.66,29.14,24.82,42.24,3.78,0.0],["正常","正常"]],[1326,[18,18,21.14,21.33,21.07,21.66,0.2,0.0],[36,36,21.19,22.25,21.07,39.18,3.75,0.0],["正常","正常"]],[1330,[18,18,30.79,32.2,30.62,44.16,3.58,0.0],[36,36,31.28,31.71,30.29,44.16,2.76,0.0],["正常","正常"]],[1333,[18,18,28.46,28.53,28.23,29.26,0.27,0.0],[36,36,28.45,28.58,28.23,29.28,0.28,0.0],["正常","正常"]],[1336,[18,18,14.64,14.78,14.32,15.19,0.26,0.0],[36,36,14.49,14.8,14.32,15.58,0.28,0.0],["正常","正常"]],[1338,[18,18,18.27,19.44,12.28,23.58,2.68,0.0],[36,36,20.36,19.65,12.28,32.05,3.46,0.0],["正常","正常"]],[1342,[18,18,6.53,8.71,6.2,41.79,8.05,0.0],[36,36,6.82,7.77,6.2,41.79,5.78,0.0],["正常","正常"]],[1343,[18,18,6.06,10.28,5.61,45.28,10.5,0.0],[36,36,6.27,15.07,5.61,243.97,39.44,0.0],["正常","正常"]],[1357,[18,18,11.71,11.89,11.68,12.19,0.16,0.0],[36,36,11.71,12.34,11.68,19.81,1.75,0.0],["正常","正常"]],[1359,[18,18,6.12,6.69,6.12,10.85,1.04,0.0],[36,36,6.31,7.15,6.12,23.8,2.92,0.0],["正常","正常"]],[1367,[18,18,7.42,7.91,7.07,11.62,1.23,0.0],[36,36,7.15,7.75,7.01,11.62,0.96,0.0],["正常","正常"]],[1381,[18,18,31.76,28.87,24.13,55.37,6.7,0.0],[36,36,26.15,28.9,24.13,55.37,5.83,0.0],["正常","正常"]],[1389,[18,18,18.39,18.44,18.02,19.23,0.35,0.0],[36,36,19.19,18.49,17.45,20.13,0.58,0.0],["正常","正常"]],[1423,[18,18,9.32,9.84,8.97,11.36,0.87,0.0],[36,36,9.48,9.9,8.97,12.07,0.89,0.0],["正常","正常"]],[1428,[18,18,8.81,10.05,8.81,24.23,3.45,0.0],[36,36,9.13,9.63,8.45,24.23,2.49,0.0],["正常","正常"]],[1447,[18,18,9.38,10.06,9.19,19.73,2.36,0.0],[36,36,9.83,9.79,9.16,19.73,1.7,0.0],["正常","正常"]],[1458,[18,18,8.0,8.17,7.91,9.13,0.34,0.0],[36,36,8.22,8.24,7.91,9.47,0.35,0.0],["正常","正常"]],[1461,[18,18,8.97,9.21,8.62,10.96,0.54,0.0],[36,36,8.91,9.16,8.62,10.96,0.43,0.0],["正常","正常"]],[1486,[18,18,19.77,19.81,19.37,21.06,0.35,0.0],[36,36,19.53,19.75,19.34,21.06,0.31,0.0],["正常","正常"]],[1498,[18,18,10.71,9.99,8.64,12.88,1.01,0.0],[36,36,9.2,9.93,8.64,12.88,0.92,0.0],["正常","正常"]],[1506,[18,18,16.22,17.39,16.15,21.91,1.33,0.0],[36,36,16.24,17.34,16.13,21.91,1.15,0.0],["正常","正常"]],[1531,[18,18,30.96,31.82,30.56,40.79,2.24,0.0],[36,36,31.4,31.43,30.44,40.79,1.65,0.0],["正常","正常"]],[2001,[18,18,69.25,67.01,66.17,69.25,0.64,0.0],[36,36,12.12,39.59,11.41,69.25,27.43,0.0],["正常","正常"]],[2007,[18,18,16.27,16.39,15.61,19.8,0.92,0.0],[36,36,16.07,16.31,14.96,19.8,1.13,0.0],["正常","正常"]],[2024,[18,18,17.74,18.71,17.5,27.78,2.23,0.0],[36,36,18.05,18.59,17.5,27.78,1.68,0.0],["正常","正常"]],[2047,[18,18,11.67,11.73,9.72,17.91,1.88,0.0],[36,36,13.62,11.61,9.39,17.91,1.83,0.0],["正常","正常"]],[2062,[18,18,43.07,65.08,42.65,174.73,48.87,0.0],[36,36,43.43,54.65,41.89,174.73,36.14,0.0],["正常","正常"]],[2083,[18,18,2.09,1.81,1.59,2.11,0.19,0.0],[36,36,2.02,1.82,1.54,2.33,0.19,0.0],["正常","正常"]],[2092,[18,18,10.9,21.69,10.57,48.65,11.72,0.0],[36,36,11.82,18.34,10.57,48.65,10.31,0.0],["正常","正常"]],[2093,[18,18,43.96,40.66,39.37,43.96,0.95,0.0],[36,36,40.39,40.64,39.37,43.96,0.74,0.0],["正常","正常"]],[2108,[18,18,7.96,7.88,7.01,9.87,0.67,0.0],[36,36,8.3,7.89,7.01,9.87,0.64,0.0],["正常","正常"]],[2126,[18,18,11.96,11.85,11.37,13.0,0.37,0.0],[36,36,13.08,12.08,11.31,16.2,0.91,0.0],["正常","正常"]],[2138,[18,18,51.08,35.1,31.26,51.08,6.52,0.0],[36,36,31.82,33.42,31.26,51.08,4.9,0.0],["正常","正常"]],[2154,[18,18,8.76,9.89,8.38,20.36,2.63,0.0],[36,36,8.87,9.59,8.29,20.36,1.97,0.0],["正常","正常"]],[2171,[18,18,264.21,264.15,263.75,264.57,0.28,0.0],[36,36,264.12,264.04,263.41,264.57,0.31,0.0],["正常","正常"]],[2183,[18,18,16.62,16.66,16.52,16.93,0.11,0.0],[36,36,16.65,16.71,16.51,17.24,0.17,0.0],["正常","正常"]],[2186,[18,18,10.73,11.42,10.05,26.28,3.62,0.0],[36,36,10.86,10.97,10.05,26.28,2.6,0.0],["正常","正常"]],[2231,[18,18,15.41,15.48,15.0,15.8,0.2,0.0],[36,36,15.46,15.48,15.0,15.9,0.22,0.0],["正常","正常"]],[2274,[18,18,51.43,51.87,51.43,52.59,0.26,0.0],[36,36,52.05,54.28,51.43,85.61,6.1,0.0],["正常","正常"]],[2290,[18,18,12.65,12.97,12.11,15.19,0.72,0.0],[36,36,12.98,13.12,12.08,15.67,0.88,0.0],["正常","正常"]],[2293,[18,18,39.93,40.56,39.86,41.72,0.46,0.0],[36,36,40.76,40.58,39.86,41.96,0.47,0.0],["正常","正常"]],[2308,[18,18,7.7,7.96,7.56,8.81,0.37,0.0],[36,36,7.73,8.07,7.56,9.72,0.44,0.0],["正常","正常"]],[2315,[18,18,5.94,10.42,5.45,85.85,18.3,0.0],[36,36,5.17,8.71,5.17,85.85,13.26,0.0],["正常","正常"]],[2322,[18,18,4.65,4.8,4.41,5.06,0.16,0.0],[36,36,4.62,4.81,4.41,5.53,0.19,0.0],["正常","正常"]],[2330,[18,18,22.31,22.21,21.88,22.69,0.25,0.0],[36,36,22.08,22.2,21.83,22.75,0.25,0.0],["正常","正常"]],[2332,[18,18,4.56,4.9,4.56,5.2,0.17,0.0],[36,36,4.63,4.87,4.47,5.35,0.21,0.0],["正常","正常"]],[2339,[18,18,28.87,29.04,28.78,29.47,0.17,0.0],[36,36,28.8,29.04,28.73,29.48,0.19,0.0],["正常","正常"]],[2355,[18,18,30.48,34.98,30.48,36.59,1.33,0.0],[36,36,34.92,35.52,30.48,41.13,1.82,0.0],["正常","正常"]],[2365,[18,18,18.08,19.28,17.84,24.65,1.54,0.0],[36,36,18.37,19.03,17.81,24.65,1.32,0.0],["正常","正常"]],[2367,[18,18,4.75,5.61,4.44,22.08,4.0,0.0],[36,36,5.08,5.18,4.42,22.08,2.87,0.0],["正常","正常"]],[2384,[18,18,14.59,14.75,14.48,15.07,0.2,0.0],[36,36,14.58,14.71,14.43,15.07,0.18,0.0],["正常","正常"]],[2409,[18,18,11.87,12.25,11.71,12.88,0.34,0.0],[36,36,12.03,12.55,11.71,20.21,1.34,0.0],["正常","正常"]],[2430,[18,18,20.43,21.81,18.52,25.45,2.12,0.0],[36,36,22.23,21.91,18.52,26.36,2.11,0.0],["正常","正常"]],[2432,[18,18,74.25,69.02,62.57,78.34,4.25,0.0],[36,36,74.87,69.06,55.54,81.74,5.31,0.0],["正常","正常"]],[2453,[18,18,24.4,24.68,24.07,27.49,0.8,0.0],[36,36,24.07,26.41,23.84,46.85,4.88,0.0],["正常","正常"]],[2455,[18,18,27.73,27.77,27.37,29.46,0.53,0.0],[36,36,28.51,27.78,27.37,29.46,0.49,0.0],["正常","正常"]],[2489,[18,18,39.04,40.3,38.66,57.94,4.3,0.0],[36,36,39.12,39.86,38.66,57.94,3.09,0.0],["正常","正常"]],[2496,[18,18,9.27,9.11,8.27,12.11,0.9,0.0],[36,36,9.66,9.37,8.19,20.11,1.99,0.0],["正常","正常"]],[2501,[18,18,34.39,34.58,32.87,36.46,1.12,0.0],[36,36,35.58,34.48,32.29,38.19,1.35,0.0],["正常","正常"]],[2546,[18,18,31.82,31.65,30.67,35.1,0.98,0.0],[36,36,31.58,31.62,30.67,35.1,0.77,0.0],["正常","正常"]],[2550,[18,18,24.2,20.47,15.44,24.46,2.81,0.0],[36,36,13.86,24.57,13.86,115.78,17.22,0.0],["正常","正常"]],[2555,[18,18,9.54,9.36,8.77,10.65,0.44,0.0],[36,36,9.23,9.35,8.77,10.75,0.43,0.0],["正常","正常"]],[2559,[18,18,26.27,26.27,26.06,26.6,0.14,0.0],[36,36,26.26,27.72,26.06,72.42,7.62,0.0],["正常","正常"]],[2584,[18,18,5.41,5.34,4.49,5.89,0.33,0.0],[36,36,5.43,5.38,4.49,7.22,0.41,0.0],["正常","正常"]],[2590,[18,18,30.54,30.78,30.05,35.71,1.23,0.0],[36,36,30.4,31.0,30.05,38.42,1.62,0.0],["正常","正常"]],[2603,[18,18,36.91,23.44,22.27,36.91,3.27,0.0],[36,36,22.31,23.05,22.26,36.91,2.35,0.0],["正常","正常"]],[2615,[18,18,8.88,9.69,8.7,21.52,2.88,0.0],[36,36,8.82,9.68,8.7,21.52,2.82,0.0],["正常","正常"]],[2624,[18,18,50.49,51.37,50.18,60.01,2.22,0.0],[36,36,60.06,102.72,50.18,1833.14,292.51,0.0],["正常","正常"]],[2650,[18,18,18.09,17.7,16.98,18.87,0.43,0.0],[36,36,17.23,17.77,16.86,19.36,0.57,0.0],["正常","正常"]],[2684,[18,18,200.73,192.82,189.86,200.73,2.57,0.0],[36,36,200.41,195.77,189.86,200.73,3.52,0.0],["正常","正常"]],[2697,[18,18,11.24,11.66,10.84,13.64,0.65,0.0],[36,36,11.42,11.6,10.59,13.64,0.58,0.0],["正常","正常"]],[2715,[18,18,16.6,17.44,14.63,19.93,1.56,0.0],[36,36,16.71,18.56,11.96,44.88,5.27,0.0],["正常","正常"]],[2718,[18,18,6.13,6.2,6.06,6.91,0.19,0.0],[36,36,6.14,6.19,6.06,6.91,0.15,0.0],["正常","正常"]],[2719,[18,18,14.41,23.38,6.6,294.7,65.83,0.0],[36,36,6.79,18.06,6.38,294.7,50.07,0.0],["正常","正常"]],[2740,[18,18,42.33,39.67,39.09,42.33,0.7,0.0],[36,36,39.11,39.57,38.88,42.33,0.59,0.0],["正常","正常"]],[2758,[18,18,8.15,8.2,8.03,8.57,0.17,0.0],[36,36,8.14,8.17,8.01,8.57,0.15,0.0],["正常","正常"]],[2777,[18,18,18.31,22.17,17.36,78.49,13.81,0.0],[36,36,18.41,20.13,16.66,78.49,10.01,0.0],["正常","正常"]],[2811,[18,18,206.76,207.35,206.23,220.26,3.14,0.0],[36,36,206.17,207.17,204.81,220.26,2.65,0.0],["正常","正常"]],[2823,[18,18,264.15,264.21,264.07,264.4,0.11,0.0],[36,36,263.88,264.23,263.8,266.7,0.56,0.0],["正常","正常"]],[2829,[18,18,72.21,85.75,72.21,225.84,34.11,0.0],[36,36,70.91,84.26,70.91,225.84,26.14,0.0],["正常","正常"]],[2841,[18,18,263.56,266.62,263.1,282.1,4.78,0.0],[36,36,263.85,268.26,262.94,294.09,8.42,0.0],["正常","正常"]],[2862,[18,18,2.05,2.16,1.59,3.8,0.48,0.0],[36,36,2.46,2.21,1.59,3.8,0.53,0.0],["正常","正常"]],[2908,[18,18,22.83,24.34,18.68,29.78,2.89,0.0],[36,36,22.34,24.58,18.68,34.09,3.37,0.0],["正常","正常"]],[2942,[18,18,20.53,6.76,5.57,20.53,3.36,0.0],[36,36,5.89,7.72,5.46,25.36,4.59,0.0],["正常","正常"]],[2952,[18,18,40.34,46.26,35.9,67.88,8.07,0.0],[36,36,45.64,48.09,35.9,67.88,8.06,0.0],["正常","正常"]],[2958,[18,18,18.96,19.15,18.72,19.92,0.32,0.0],[36,36,18.91,19.21,18.11,21.0,0.5,0.0],["正常","正常"]],[2961,[18,18,12.85,13.37,12.29,16.01,1.05,0.0],[36,36,12.68,12.98,12.29,16.01,0.85,0.0],["正常","正常"]],[2968,[18,18,23.78,23.77,23.41,24.89,0.4,0.0],[36,36,23.94,23.96,23.41,29.44,0.98,0.0],["正常","正常"]],[2973,[18,18,6.39,6.7,6.12,7.16,0.35,0.0],[36,36,6.87,6.8,6.12,7.69,0.42,0.0],["正常","正常"]],[2987,[18,18,58.96,60.61,56.35,64.41,2.07,0.0],[36,36,60.12,62.09,56.35,108.52,8.07,0.0],["正常","正常"]],[3019,[18,18,6.14,6.28,5.95,7.05,0.24,0.0],[36,36,5.83,6.28,5.06,7.83,0.46,0.0],["正常","正常"]],[3037,[18,18,261.94,262.44,261.38,268.36,1.48,0.0],[36,36,262.2,262.49,261.23,274.21,2.27,0.0],["正常","正常"]],[3054,[18,18,68.12,71.22,67.22,122.85,12.58,0.0],[36,36,68.42,69.66,67.22,122.85,9.05,0.0],["正常","正常"]],[3062,[18,18,3.45,3.52,3.21,4.02,0.22,0.0],[36,36,3.32,3.57,3.21,4.91,0.35,0.0],["正常","正常"]],[3063,[18,18,4.3,4.48,4.01,4.85,0.22,0.0],[36,36,4.35,4.56,4.01,5.13,0.26,0.0],["正常","正常"]],[3081,[18,18,9.67,12.08,8.81,23.63,3.11,0.0],[36,36,9.4,11.78,8.81,23.63,2.44,0.0],["正常","正常"]],[3093,[18,18,18.37,21.46,17.54,26.42,2.35,0.0],[36,36,23.85,21.52,13.46,26.89,2.91,0.0],["正常","正常"]],[3104,[18,18,11.81,10.43,9.15,14.27,1.22,0.0],[36,36,13.72,10.58,9.15,14.27,1.4,0.0],["正常","正常"]],[3110,[18,18,17.26,20.37,16.14,25.12,2.98,0.0],[36,36,17.5,20.12,16.14,25.12,2.56,0.0],["正常","正常"]],[3112,[18,18,20.29,20.5,16.24,23.1,1.84,0.0],[36,36,22.33,21.95,16.24,30.18,2.79,0.0],["正常","正常"]],[3113,[18,18,16.7,17.54,14.14,27.12,2.86,0.0],[36,36,14.2,17.47,14.14,27.12,2.71,0.0],["正常","正常"]],[3131,[18,18,7.54,8.23,7.54,8.99,0.34,0.0],[36,36,7.88,8.72,7.54,18.35,2.11,0.0],["正常","正常"]],[3153,[18,18,38.56,38.37,38.06,39.08,0.3,0.0],[36,36,46.33,43.32,38.06,87.73,8.39,0.0],["正常","正常"]],[3200,[18,18,137.5,148.39,136.86,329.32,43.89,0.0],[36,36,137.63,143.21,136.86,329.32,31.49,0.0],["正常","正常"]]]};
+const icons = {"History":"<path d=\"M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8\"/><path d=\"M3 3v5h5\"/><path d=\"M12 7v5l4 2\"/>","ChevronDown":"<path d=\"m6 9 6 6 6-6\"/>","Folders":"<path d=\"M20 5a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h2.5a1.5 1.5 0 0 1 1.2.6l.6.8a1.5 1.5 0 0 0 1.2.6z\"/><path d=\"M3 8.268a2 2 0 0 0-1 1.738V19a2 2 0 0 0 2 2h11a2 2 0 0 0 1.732-1\"/>","ListFilter":"<path d=\"M2 5h20\"/><path d=\"M6 12h12\"/><path d=\"M9 19h6\"/>","Search":"<path d=\"m21 21-4.34-4.34\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/>","X":"<path d=\"M18 6 6 18\"/><path d=\"m6 6 12 12\"/>","Network":"<rect x=\"16\" y=\"16\" width=\"6\" height=\"6\" rx=\"1\"/><rect x=\"2\" y=\"16\" width=\"6\" height=\"6\" rx=\"1\"/><rect x=\"9\" y=\"2\" width=\"6\" height=\"6\" rx=\"1\"/><path d=\"M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3\"/><path d=\"M12 12V8\"/>","Columns2":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M12 3v18\"/>","ClipboardPaste":"<path d=\"M11 14h10\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v1.344\"/><path d=\"m17 18 4-4-4-4\"/><path d=\"M8 4H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 1.793-1.113\"/><rect x=\"8\" y=\"2\" width=\"8\" height=\"4\" rx=\"1\"/>","Download":"<path d=\"M12 15V3\"/><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/><path d=\"m7 10 5 5 5-5\"/>","Layers":"<path d=\"M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z\"/><path d=\"M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12\"/><path d=\"M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17\"/>","Plus":"<path d=\"M5 12h14\"/><path d=\"M12 5v14\"/>","Folder":"<path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/>","Waypoints":"<path d=\"m10.586 5.414-5.172 5.172\"/><path d=\"m18.586 13.414-5.172 5.172\"/><path d=\"M6 12h12\"/><circle cx=\"12\" cy=\"20\" r=\"2\"/><circle cx=\"12\" cy=\"4\" r=\"2\"/><circle cx=\"20\" cy=\"12\" r=\"2\"/><circle cx=\"4\" cy=\"12\" r=\"2\"/>","Database":"<ellipse cx=\"12\" cy=\"5\" rx=\"9\" ry=\"3\"/><path d=\"M3 5V19A9 3 0 0 0 21 19V5\"/><path d=\"M3 12A9 3 0 0 0 21 12\"/>","Info":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M12 16v-4\"/><path d=\"M12 8h.01\"/>","ChevronLeft":"<path d=\"m15 18-6-6 6-6\"/>","ChevronRight":"<path d=\"m9 18 6-6-6-6\"/>","SearchX":"<path d=\"m13.5 8.5-5 5\"/><path d=\"m8.5 8.5 5 5\"/><circle cx=\"11\" cy=\"11\" r=\"8\"/><path d=\"m21 21-4.3-4.3\"/>","ArrowUp":"<path d=\"m5 12 7-7 7 7\"/><path d=\"M12 19V5\"/>","ArrowDown":"<path d=\"M12 5v14\"/><path d=\"m19 12-7 7-7-7\"/>","Check":"<path d=\"M20 6 9 17l-5-5\"/>","FolderPlus":"<path d=\"M12 10v6\"/><path d=\"M9 13h6\"/><path d=\"M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z\"/>","ChartColumn":"<path d=\"M3 3v16a2 2 0 0 0 2 2h16\"/><path d=\"M18 17V9\"/><path d=\"M13 17V5\"/><path d=\"M8 17v-3\"/>","Rows3":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M21 9H3\"/><path d=\"M21 15H3\"/>","PanelLeft":"<rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M9 3v18\"/>","Timer":"<line x1=\"10\" x2=\"14\" y1=\"2\" y2=\"2\"/><line x1=\"12\" x2=\"15\" y1=\"14\" y2=\"11\"/><circle cx=\"12\" cy=\"14\" r=\"8\"/>","Unplug":"<path d=\"m19 5 3-3\"/><path d=\"m2 22 3-3\"/><path d=\"M6.3 20.3a2.4 2.4 0 0 0 3.4 0L12 18l-6-6-2.3 2.3a2.4 2.4 0 0 0 0 3.4Z\"/><path d=\"M7.5 13.5 10 11\"/><path d=\"M10.5 16.5 13 14\"/><path d=\"m12 6 6 6 2.3-2.3a2.4 2.4 0 0 0 0-3.4l-2.6-2.6a2.4 2.4 0 0 0-3.4 0Z\"/>","Zap":"<path d=\"M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z\"/>","ScanLine":"<path d=\"M3 7V5a2 2 0 0 1 2-2h2\"/><path d=\"M17 3h2a2 2 0 0 1 2 2v2\"/><path d=\"M21 17v2a2 2 0 0 1-2 2h-2\"/><path d=\"M7 21H5a2 2 0 0 1-2-2v-2\"/><path d=\"M7 12h10\"/>","ArrowRight":"<path d=\"M5 12h14\"/><path d=\"m12 5 7 7-7 7\"/>","CircleCheck":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m9 12 2 2 4-4\"/>","ShieldCheck":"<path d=\"M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z\"/><path d=\"m9 12 2 2 4-4\"/>","ScanSearch":"<path d=\"M3 7V5a2 2 0 0 1 2-2h2\"/><path d=\"M17 3h2a2 2 0 0 1 2 2v2\"/><path d=\"M21 17v2a2 2 0 0 1-2 2h-2\"/><path d=\"M7 21H5a2 2 0 0 1-2-2v-2\"/><circle cx=\"12\" cy=\"12\" r=\"3\"/><path d=\"m16 16-1.9-1.9\"/>","CircleHelp":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3\"/><path d=\"M12 17h.01\"/>","ClipboardList":"<rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/><path d=\"M12 11h4\"/><path d=\"M12 16h4\"/><path d=\"M8 11h.01\"/><path d=\"M8 16h.01\"/>","Copy":"<rect width=\"14\" height=\"14\" x=\"8\" y=\"8\" rx=\"2\" ry=\"2\"/><path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\"/>","Crosshair":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><line x1=\"22\" x2=\"18\" y1=\"12\" y2=\"12\"/><line x1=\"6\" x2=\"2\" y1=\"12\" y2=\"12\"/><line x1=\"12\" x2=\"12\" y1=\"6\" y2=\"2\"/><line x1=\"12\" x2=\"12\" y1=\"22\" y2=\"18\"/>","ArrowUpRight":"<path d=\"M7 7h10v10\"/><path d=\"M7 17 17 7\"/>","BoxSelect":"<path d=\"M5 3a2 2 0 0 0-2 2\"/><path d=\"M19 3a2 2 0 0 1 2 2\"/><path d=\"M21 19a2 2 0 0 1-2 2\"/><path d=\"M5 21a2 2 0 0 1-2-2\"/><path d=\"M9 3h1\"/><path d=\"M9 21h1\"/><path d=\"M14 3h1\"/><path d=\"M14 21h1\"/><path d=\"M3 9v1\"/><path d=\"M21 9v1\"/><path d=\"M3 14v1\"/><path d=\"M21 14v1\"/>","Scan":"<path d=\"M3 7V5a2 2 0 0 1 2-2h2\"/><path d=\"M17 3h2a2 2 0 0 1 2 2v2\"/><path d=\"M21 17v2a2 2 0 0 1-2 2h-2\"/><path d=\"M7 21H5a2 2 0 0 1-2-2v-2\"/>","FileSpreadsheet":"<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M8 13h2\"/><path d=\"M14 13h2\"/><path d=\"M8 17h2\"/><path d=\"M14 17h2\"/>","Upload":"<path d=\"M12 3v12\"/><path d=\"m17 8-5-5-5 5\"/><path d=\"M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4\"/>","Pencil":"<path d=\"M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z\"/><path d=\"m15 5 4 4\"/>","Trash2":"<path d=\"M10 11v6\"/><path d=\"M14 11v6\"/><path d=\"M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6\"/><path d=\"M3 6h18\"/><path d=\"M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2\"/>","ClipboardCheck":"<rect width=\"8\" height=\"4\" x=\"8\" y=\"2\" rx=\"1\" ry=\"1\"/><path d=\"M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2\"/><path d=\"m9 14 2 2 4-4\"/>","Table":"<path d=\"M12 3v18\"/><rect width=\"18\" height=\"18\" x=\"3\" y=\"3\" rx=\"2\"/><path d=\"M3 9h18\"/><path d=\"M3 15h18\"/>","FileText":"<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/>","FileJson":"<path d=\"M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z\"/><path d=\"M14 2v5a1 1 0 0 0 1 1h5\"/><path d=\"M10 12a1 1 0 0 0-1 1v1a1 1 0 0 1-1 1 1 1 0 0 1 1 1v1a1 1 0 0 0 1 1\"/><path d=\"M14 18a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1 1 1 0 0 1-1-1v-1a1 1 0 0 0-1-1\"/>","Activity":"<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/>","Radio":"<path d=\"M16.247 7.761a6 6 0 0 1 0 8.478\"/><path d=\"M19.075 4.933a10 10 0 0 1 0 14.134\"/><path d=\"M4.925 19.067a10 10 0 0 1 0-14.134\"/><path d=\"M7.753 16.239a6 6 0 0 1 0-8.478\"/><circle cx=\"12\" cy=\"12\" r=\"2\"/>","Compass":"<circle cx=\"12\" cy=\"12\" r=\"10\"/><path d=\"m16.24 7.76-1.804 5.411a2 2 0 0 1-1.265 1.265L7.76 16.24l1.804-5.411a2 2 0 0 1 1.265-1.265z\"/>","Link":"<path d=\"M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71\"/><path d=\"M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71\"/>"};
+const $=s=>document.querySelector(s);
+const esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
+const ic=(name,size='')=>`<svg class="ic ${size}" viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
+const fmt=n=>n.toLocaleString('en-US');
+const ipNum=ip=>ip.split('.').reduce((v,n)=>v*256+Number(n),0);
+const isV4=ip=>/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(ip)&&ip.split('.').every(x=>+x<256);
+let sets,hosts,groupNets,scopes,groups,clock,stamp,sortedIP,delta,lookup,atlas,idsName,single,day,epochs;
+const orderCache=new Map();
+const net=ip=>lookup.get(ip)||'';
+function installData(data){
+ source=data;
+ atlas=!!data.sourceURL;
+ single=!!data.single;
+ idsName=atlas?'探针 ID':'目标 IP';
+ epochs=single?[1]:[0,1];
+ const times=data.times.map(t=>new Date(new Date(t).getTime()+28800000).toISOString());
+ day=times.map(t=>t.slice(0,10));stamp=day[1];
+ const precision=times.some(t=>t.slice(20,23)!=='000')?23:19;
+ clock=times.map(t=>(day[0]!==day[1]?t.slice(5,10)+' ':'')+t.slice(11,precision));
+ const sorted=data.samples.map(x=>String(x[0])).sort((a,b)=>ipNum(a)-ipNum(b));
+ const width=Math.max(1,Math.ceil(sorted.length/10));
+ lookup=new Map(sorted.map((ip,i)=>{
+  const start=Math.floor(i/width)*width;
+  const label=atlas?`${sorted[start]}–${sorted[Math.min(sorted.length-1,start+width-1)]}`:ip.slice(0,ip.lastIndexOf('.'))+'.0/24';
+  return [ip,label];
+ }));
+ sets=data.samples.map(([id,start,end,status],i)=>({ip:String(id),group:net(String(id)),i,vals:[start,end],status}));
+ hosts=new Map(sets.map(r=>[r.ip,r]));
+ groupNets=[...new Set(lookup.values())];
+ const members=new Map(groupNets.map(n=>[n,[]]));
+ for(const r of sets)members.get(r.group).push(r.ip);
+ scopes=groupNets.map(n=>({name:n,ips:members.get(n)}));
+ sortedIP=sorted.map(ip=>hosts.get(ip));
+ delta=sets.map(r=>spanStats(r));
+ orderCache.clear();
+ const group=data.preset||sets.slice(0,64).map(r=>r.ip);
+ groups=[{name:data.preset?'双列导入':atlas?'首批探针':'首批目标',ips:group,original:true}];
+}
+function validDate(iso){
+ if(typeof iso!=='string')return false;
+ const m=iso.match(/^(\d{4})-(\d\d)-(\d\d)T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.\d+)?(?:Z|[+-](?:0\d|1[0-4]):[0-5]\d)$/);
+ if(!m||+m[1]<1970||+m[1]>9998||!Number.isFinite(Date.parse(iso)))return false;
+ const date=new Date(Date.UTC(+m[1],+m[2]-1,+m[3]));
+ return date.toISOString().slice(0,10)===iso.slice(0,10);
+}
+function readSnapshot(text){
+ let data;
+ try{data=JSON.parse(text.replace(/^\uFEFF/,''))}catch{throw Error('无法解析 JSON，请选择批量 Ping 导出的报告。')}
+ if(!Array.isArray(data?.rows)||!data.rows.length||data.rows.length>16384||!validDate(data.generatedAt))throw Error('请选择带采样时间的批量 Ping 报告，最多 16,384 台。');
+ const items=new Map();
+ const numeric=(raw,decimal=false)=>{
+  if(decimal&&(raw==='—'||raw===null||raw===''))return null;
+  if(!/^\d+(\.\d+)?$/.test(String(raw))||!Number.isFinite(Number(raw))||Number(raw)>Number.MAX_SAFE_INTEGER||(!decimal&&!Number.isSafeInteger(+raw)))throw Error('报告内有无效的采样值。');
+  return Number(raw);
+ };
+ for(const row of data.rows){
+  const c=row?.cells,ip=c?.['目标'];
+  if(typeof ip!=='string'||!isV4(ip))throw Error('导入支持 IPv4 目标，请使用原生批量 Ping 导出的纯 IPv4 报告。');
+  if(items.has(ip))throw Error('报告中有重复 IP，请重新导出。');
+  const sent=numeric(c['发送']),recv=numeric(c['接收']);
+  if(recv>sent)throw Error('报告的收包数大于发包数。');
+  const a=[sent,recv,...['最近(ms)','平均(ms)','最小(ms)','最大(ms)','抖动(ms)','丢包率(%)'].map(k=>numeric(c[k],true))];
+  if((a[7]!=null&&a[7]>100)||(recv>0&&a[3]==null))throw Error('丢包或平均延迟数据不完整。');
+  const s=String(c['状态']);
+  const label=['正常','有丢包','ICMP 无响应','已暂停','未测','解析失败','本地失败'].includes(s)?s:'本地失败';
+  if(label==='正常'&&(!recv||a[2]==null||a[3]==null))throw Error('正常状态缺少有效应答或延迟，请核对原始报告。');
+  if(!recv&&a.slice(2,7).some(x=>x!==null))throw Error('零应答目标含有延迟值，请核对原始报告。');
+  a[7]=sent?Number((100*(sent-recv)/sent).toFixed(1)):null;
+  items.set(ip,[a,label]);
+ }
+ const ctx=data.localContext||{};
+ const devices=(Array.isArray(ctx.interfaces)?ctx.interfaces:[]).filter(d=>typeof d?.ipv4Address==='string'&&isV4(d.ipv4Address)).map(d=>[d.device,d.ipv4Address,d.subnetMask||'—',d.router||''].map(x=>String(x).slice(0,64)));
+ return {time:new Date(data.generatedAt).toISOString(),items,devices,exit:ctx.defaultExitDevice};
+}
+let loadVersion=0;
+async function loadReports(files){
+ const request=++loadVersion;
+ if(files.length===2&&!$('#sameSession')?.checked){
+  $('#sameWarning').hidden=false;
+  $('#importError').textContent='请确认两份报告的计数可连续相减。';
+  return;
+ }
+ try{
+  if(!files.length||files.length>2)throw Error('选择一份报告，或同一轮监控的前后两份报告。');
+  if(files.some(f=>f.size>16*1024*1024))throw Error('单个文件上限为 16 MiB。');
+  const docs=(await Promise.all(files.map(async f=>readSnapshot(await f.text())))).sort((a,b)=>a.time.localeCompare(b.time));
+  const a=docs[0],z=docs.at(-1);
+  const samples=[];
+  if(docs.length===2&&(a.time===z.time||a.items.size!==z.items.size))throw Error('两次时间必须不同，并且目标集合相同。请单独载入或重新选择。');
+  for(const [ip,[end,status]] of z.items){
+   const first=a.items.get(ip);
+   if(!first)throw Error('两份报告的目标集合不同，无法直接做区间核对。');
+   if(first[0][0]>end[0]||first[0][1]>end[1]||first[0][0]-first[0][1]>end[0]-end[1])throw Error('统计发生过清零或来自不同会话，请使用同一轮监控的报告。');
+   samples.push([ip,first[0],end,[first[1],status]]);
+  }
+  if(request!==loadVersion||modal!=='import')return;
+  installData({samples,times:[a.time,z.time],devices:z.devices,deviceHistory:[a.devices,z.devices],exits:[a.exit,z.exit],exit:z.exit,single:docs.length===1,imported:true});
+  resetFilters();Object.assign(state,{idx:1,chosen:[],focus:null,sort:2,dir:-1,metric:2});refresh();
+  toast(`已读取 ${samples.length} 台目标 · ${docs.length} 份报告`);
+ }catch(error){if(request===loadVersion&&$('#importError'))$('#importError').textContent=error.message}
+}
+function importPanel(){
+ show('import','载入本机报告',`<p class="sub">在「IP 快捷设置」的批量 Ping 页面导出 JSON，选择一份查看累计统计，或同时选择同一轮监控的两份报告核对区间丢包。</p>
+ <div class="field"><label for="loadData">批量 Ping JSON · IPv4 目标</label><input type="file" id="loadData" accept=".json,application/json" multiple>
+ <p class="hint" style="margin:8px 0 0">在本页内离线读取。载入成功后会切换数据并清空本页临时分组与选择，刷新页面可恢复初始快照。</p></div>
+ <div hidden id="sameWarning"><label class="continuity"><input type="checkbox" id="sameSession">这两份报告来自同一轮监控，期间没有清零</label></div>
+ <p role="alert" id="importError" class="accent"></p>
+ <footer>${btn('close','取消','lined')}${btn('loadData','载入并查看','primary')}</footer>`);
+}
+
+
+const modes=[['A','极简','极简克制流'],['B','聚焦','高转化信息流'],['C','星图','颠覆性交互流']];
+const metrics={2:'最近延迟',3:'平均延迟',5:'峰值延迟',6:'抖动',7:'丢包率',8:'区间丢包'};
+const filters={all:'全部目标',hot:'最近 ≥ 50 ms',loss:'丢包 ≥ 1.5%',peak:'峰值 ≥ 600 ms'};
+const filterCols={all:2,hot:2,loss:7,peak:5};
+const state={mode:'A',dense:window.innerHeight<640,gate:'all',idx:1,metric:2,query:'',group:null,filter:'all',subset:null,sort:2,dir:-1,page:0,chosen:[],focus:null};
+let modal='',visible=[],pageSize=state.dense?50:25,plotData=null,pointList=[],ringLabels=[],canvasSize={},rubber=null,hoverIp=null,toastTimer,drawHandle;
+const get=(r,k,idx=state.idx)=>k===8?(delta[r.i].sent?delta[r.i].lost:null):r.vals[idx][k];
+const unit=k=>k===7?'%':'ms';
+const num=(r,k,idx=state.idx)=>get(r,k,idx)==null?'—':get(r,k,idx).toFixed(k===7?1:2);
+const value=(r,k,idx=state.idx)=>get(r,k,idx)==null?'—':num(r,k,idx)+(k===7?'%':' ms');
+const selected=ip=>state.chosen.includes(ip);
+const sum=(rows,k)=>rows.reduce((s,r)=>s+get(r,k),0);
+const count=(rows,what)=>rows.filter(r=>passes(r,what)).length;
+function passes(r,key){
+ return key==='hot'?get(r,2)>=50:key==='peak'?get(r,5)>=600:key==='loss'?get(r,7)>=1.5:true;
+}
+function totals(rows){
+ const sent=sum(rows,0),received=sum(rows,1);
+ return {sent,received,lost:sent-received,loss:sent?((1-received/sent)*100).toFixed(2):'—',mean:received?(rows.reduce((s,r)=>s+get(r,3)*get(r,1),0)/received).toFixed(2):'—'};
+}
+function baseRows(){
+ const group=state.group?new Set(state.group.ips):null,subset=state.subset?new Set(state.subset.ips):null;
+ return sets.filter(r=>(!group||group.has(r.ip))&&(!subset||subset.has(r.ip))&&r.ip.includes(state.query.trim()));
+}
+const by=orderedBy;
+function btn(action,label,klass='',title='',extra=''){
+ return `<button type="button" class="${klass}" data-do="${action}" ${title?`title="${esc(title)}" aria-label="${esc(title)}"`:''} ${extra}>${label}</button>`;
+}
+const releaseURL='https://github.com/Dylanx42/AI-Tools/releases/download/mac-ip-switcher-preview-v1.0.0/Network-Workbench.html';
+const logos=[['预设交接',null,null],['脉冲','Activity','#c56140'],['网络节点','Network','#325bcf'],['波束','Radio','#127b70'],['路由罗盘','Compass','#744cc0'],['闪电','Zap','#d47415']];
+const nativeLogo='data:image/png;base64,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';
+let logo=1;
+try{
+ const choice=localStorage.getItem('ping.workbench.appearance.1');
+ if(choice!==null){
+   const prefs=JSON.parse(choice);
+   if(Number.isInteger(prefs.logo)&&logos[prefs.logo])logo=prefs.logo;
+   if(modes.some(([v])=>v===prefs.mode))state.mode=prefs.mode;
+ }
+}catch{}
+function appearanceChanged(){
+ try{localStorage.setItem('ping.workbench.appearance.1',JSON.stringify({logo,mode:state.mode}))}catch{}
+}
+function iconData(i){
+ if(i===0)return nativeLogo;
+ const [,name,bg]=logos[i];
+ const xml=`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect x="1" y="1" width="62" height="62" rx="16" fill="${bg}"/><g transform="translate(11 11) scale(1.75)" stroke="white" fill="none" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round">${icons[name]}</g></svg>`;
+ return 'data:image/svg+xml;charset=UTF-8,'+encodeURIComponent(xml);
+}
+function updateIcon(){
+ let icon=$('#favicon');
+ if(!icon){icon=document.createElement('link');icon.rel='icon';icon.id='favicon';document.head.append(icon)}
+ icon.href=iconData(logo);
+}
+function brand(){
+ return btn('settings',`<img src="${iconData(logo)}" alt=""><span>网络工作台</span>${ic('ChevronDown','mini')}`,'brand','图标、数据与分享');
+}
+function settings(){
+ const controls=logos.map(([name],i)=>btn('logo',`<img alt="" src="${iconData(i)}"><span>${name}</span>`,logo===i?'active':'',name,`data-v="${i}" aria-pressed="${logo===i}"`)).join('');
+ show('settings','图标与分享',`<p class="sub">更换工作台和浏览器标签页图标</p><div class="iconsList">${controls}</div>
+ <div class="field"><div class="space"><div><b>实测数据</b><p class="hint">${atlas?'RIPE Atlas · 公开样本':'批量 Ping · 本机快照'}</p></div>${btn('import','载入 JSON','lined')}</div></div>
+ <div class="space"><div><b>分享公开版</b><p class="hint">只分享带公开样本的单文件。</p></div>${btn('link',ic('Link','mini')+'复制链接','primary')}</div>
+ <footer>${btn('source','查看来源','muted')}${btn('agent','复制 Agent 指令','lined')}${btn('close','完成','lined')}</footer>`);
+}
+function dataInfo(){
+ const description=atlas?`RIPE Atlas · K 根服务器 IPv4 Ping<br>${source.samples.length} 个探针发往 ${source.target}。按探针 ID 范围分组，圆点代表探针。`:`批量 Ping · IPv4 快照 · ${sets.length} 台`;
+ show('source','数据与时间',`<p class="sub">${description}</p>${epochs.map(i=>`<div class="statRow"><div><b>${datestr(i)}</b><p class="hint">北京时间　·　累计发送 ${fmt(sumAt(sets,i))} 包</p></div>${btn('time',i===state.idx?'已选择':'切换',state.idx===i?'primary':'lined','切换快照',`data-v="${i}"`)}</div>`).join('')}
+ ${atlas?`<p class="hint">RIPE NCC · RIPE Atlas 公开测量 1001。取 2026-01-15 北京时间 08:36–09:00 与 17:36–18:00 两个采样窗口，限公开探针 ID 1–3200 中两个窗口都有应答的探针。第一份统计早间样本，第二份合并早晚窗口。区间统计只计算晚间样本。最近延迟取最后一次成功应答。</p>
+ <p class="hint" style="margin-top:8px">连续三次未应答为 ICMP 无响应。末包未应答、最近十包丢包率至少 20% 或累计丢包率至少 10% 时标记有丢包。其他有应答的探针标记正常。</p><p class="hint" style="margin-top:10px">仅供网络测量研究和界面评估。商业使用 RIPE Atlas 数据须事先获得 RIPE NCC 许可。<a href="https://atlas.ripe.net/api/v2/measurements/1001/" target="_blank" rel="noreferrer">测量来源</a> · <a href="https://www.ripe.net/about-us/legal/ripe-atlas-service-terms-and-conditions/" target="_blank" rel="noreferrer">服务条款 4.5</a></p>`:`<p class="hint">状态来自导出的原始记录。${single?'单份报告按累计收发包数核对。':'区间丢包按同一轮监控的前后两份记录作差。'}平均延迟按接收包数加权。横轴是目标顺序。</p>`}
+ <footer>${btn('gateInfo','核对口径','lined')}${btn('import','载入本机报告','primary')}</footer>`);
+}
+function sumAt(rows,i){return rows.reduce((n,r)=>n+get(r,0,i),0)}
+function termText(html){
+ if(single)html=html.replaceAll('区间零丢包','累计零丢包').replaceAll('区间丢包','累计丢包').replaceAll('两次快照之间','累计').replaceAll('两次快照间','累计');
+ if(atlas){
+   html=html.replaceAll('同网段','同组探针').replaceAll('网段分布','探针分布').replaceAll('全部网段','全部探针').replaceAll('网段星图','探针星图').replaceAll('网段','探针组').replaceAll('目标 IP','探针 ID').replaceAll('连通 IP','连通 ID').replaceAll('复制 IP','复制 ID').replaceAll('全部 IP','全部 ID').replaceAll('粘贴 IP','粘贴 ID').replaceAll('搜索 IP','搜索 ID').replaceAll('未匹配 IP','未匹配 ID').replaceAll('网络环境','测量来源');
+ }
+ return html;
+}
+function badge(r){return `<span class="state ${ok(r)?'good':'warning'}"><i class="dot"></i>${r.status[state.idx]}</span>`}
+function momentText(){
+ return single?`截至 ${clock[1]}`:atlas?'17:36 – 18:00 晚间窗口':clock[0]+' – '+clock[1];
+}
+function displayClock(){return day[state.idx].slice(5,10).replace('-',' 月 ')+' 日 · '+clock[state.idx].split(' ').at(-1)}
+function statusHelp(){
+ const period=single?'所选快照中的累计数据':momentText();
+ return `<p class="sub">所选快照为 ${datestr(state.idx)}（北京时间）</p>
+ <div class="field"><b>只看连通</b><p class="hint" style="margin-top:6px">只保留所选快照中状态为正常的目标。此前有过丢包的目标也可能恢复连通。</p></div>
+ <b>${single?'累计':'区间'}零丢包</b><p class="hint" style="margin-top:6px">末次快照状态正常，且在${period}内有采样，发包数与收包数相同。</p>
+ <div class="field"><b>待复核</b><p class="hint" style="margin-top:6px">末次快照的状态异常、未测或暂停，或者上述时段内有丢包或缺少采样。「待复核」和「只看连通」可能重叠。</p></div>
+ <footer>${btn('gate','只看连通','primary','','data-v="up"')}${btn('gate','查看零丢包','lined','','data-v="clean"')}</footer>`;
+}
+function matrixGroup(name){return atlas?name:name.split('.').slice(0,3).join('.')}
+function verifyFileTypes(list){
+ return !!list.length&&list.every(f=>/\.json$/i.test(f.name))
+}
+document.addEventListener('dragover',e=>{if(e.dataTransfer.types.includes('Files'))e.preventDefault()});
+document.addEventListener('drop',e=>{
+ e.preventDefault();
+ const files=[...e.dataTransfer.files];
+ if(verifyFileTypes(files)){
+  importPanel();
+  if(files.length===2){
+    const transfer=new DataTransfer();files.forEach(f=>transfer.items.add(f));
+    $('#loadData').files=transfer.files;$('#sameWarning').hidden=false;
+  }else loadReports(files);
+ }
+ else if(files.length===1&&files[0].size<=1048576&&/\.(csv|tsv|txt)$/i.test(files[0].name)){
+   const request=++loadVersion;files[0].text().then(text=>{if(request===loadVersion)pastePanel(text)}).catch(()=>{if(request===loadVersion)toast('文件读取失败')});
+ }else toast('拖入 1–2 份 JSON，或一份 TXT / CSV 清单');
+});
+
+
+function timeControl(){
+ return `<label class="time">${ic('History','mini')}${atlas?'公开实测 · ':''}${displayClock()} ${ic('ChevronDown','mini')}<select id="time" aria-label="选择实测快照">${epochs.map(i=>`<option value="${i}" ${i===state.idx?'selected':''}>${datestr(i)}</option>`).join('')}</select></label>`;
+}
+function groupSelect(){
+ return `<label class="select">${ic('Folders','mini')}<span style="max-width:145px;overflow:hidden;text-overflow:ellipsis">${esc(state.group?.name||'全部网段')}</span>${ic('ChevronDown','mini')}<select id="groupSelect" aria-label="筛选网段与目标组"><option value="">全部网段</option>${[groups,scopes].map((list,j)=>`<optgroup label="${j?'网段':'目标组'}">${list.map((g,i)=>`<option value="${j?'n':'g'}${i}" ${state.group===g?'selected':''}>${esc(g.name)}（${g.ips.length}）</option>`).join('')}</optgroup>`).join('')}</select></label>`;
+}
+function filterSelect(){return `<label class="select">${ic('ListFilter','mini')}${state.filter==='all'?'筛选':filters[state.filter]}${ic('ChevronDown','mini')}<select id="filter" aria-label="按实测数值筛选">${Object.entries(filters).map(([key,v])=>`<option value="${key}" ${state.filter===key?'selected':''}>${v}</option>`).join('')}</select></label>`}
+function pills(){return `<div class="pills">${[[2,'最近'],[3,'平均'],[7,'丢包率']].map(([k,t])=>btn('metric',t,state.metric===k?'active':'',metrics[k],`data-v="${k}" aria-pressed="${state.metric===k}"`)).join('')}</div>`}
+function search(){return `<label class="search">${ic('Search','mini')}<span ${state.query?'hidden':''}>搜索 IP</span><input aria-label="搜索 IP 或网段前缀" type="search" autocomplete="off" id="search" value="${esc(state.query)}">${state.query?btn('clearQuery',ic('X','mini'),'icon','清除搜索'):'<kbd>/</kbd>'}</label>`}
+function nav(action,icon,name,badge=''){return btn(action,ic(icon)+`<span>${name}</span>`+badge,'navLink',name)}
+function topNav(){
+ const countBadge=state.chosen.length?`<span class="count">${state.chosen.length}</span>`:'';
+ return `<header class="bar">${brand()}<span class="divider"></span><span class="title">批量 Ping</span>${timeControl()}<div class="grow"></div>${state.mode==='C'?search():''}<div class="row" style="gap:2px">${nav('network','Network','网络环境')}${nav('groups','Folders','目标组')}${nav('compare','Columns2','对比',countBadge)}${nav('paste','ClipboardPaste','粘贴 IP')}</div>${btn('export',ic('Download')+'导出','primary','导出当前结果')}</header>`;
+}
+function sidebar(){
+ const link=(action,icon,text,n,active=false,extra='')=>btn(action,ic(icon)+`<span class="linkText">${esc(text)}</span>${n!=null?`<span class="num">${n}</span>`:''}`,active?'active':'',text,extra);
+ return `<aside class="side">${brand()}
+ ${link('reset','Layers','全部目标',sets.length,!state.group&&!state.subset)}
+ ${link('compare','Columns2','对比清单',state.chosen.length)}
+ ${link('network','Network','网络环境',null)}${link('import','FileJson','载入报告',null)}
+ <div class="navlabel">常用目标组${btn('groups',ic('Plus','mini'),'icon','管理或保存目标组')}</div>
+ ${groups.map((g,i)=>link('scope','Folder',g.name,g.ips.length,g===state.group,`data-v="g${i}"`)).join('')}
+ <div class="navlabel">网段<span>${scopes.length}</span></div>
+ ${scopes.map((g,i)=>btn('scope',ic('Waypoints')+g.name+`<span class="num">${g.ips.length}</span>`,`segment ${state.group===g?'active':''}`,g.name,`data-v="n${i}"`)).join('')}
+ <div style="flex:1;min-height:14px"></div>
+ ${btn('source',ic('Database')+`<span>实测快照<br><small>${stamp}</small></span>`+ic('Info','mini'),'device','快照来源')}</aside>`;
+}
+function chips(){
+ let result=[];
+ if(state.group)result.push(btn('clearGroup',esc(state.group.name)+ic('X','mini'),'tag','移除网段或目标组'));
+ if(state.subset)result.push(btn('clearSubset',esc(state.subset.name)+ic('X','mini'),'tag','清除选区'));
+ if(state.subset?.unmatched?.length)result.push(btn('missing','未匹配 '+state.subset.unmatched.length+' 台 · 查看','tag'));if(state.filter!=='all')result.push(btn('filter',filters[state.filter]+ic('X','mini'),'tag','清除数值筛选','data-v="all"'));
+ if(result.length>1)result.push(btn('reset','重置','muted small'));
+ return `<div class="criteria">${result.join('')}</div>`;
+}
+function pagination(total){
+ const n=Math.ceil(total/pageSize);
+ if(!n)return '';
+ const i=state.page;
+ return `<div class="space pagination"><span>第 ${i*pageSize+1}–${Math.min((i+1)*pageSize,total)} 台，共 ${total} 台</span><div class="row">${btn('page',ic('ChevronLeft','mini'),'icon','上一页',`data-v="${i-1}" ${i===0?'disabled':''}`)}${[...new Set([0,i-1,i,i+1,n-1])].filter(p=>p>=0&&p<n).map((p,k,arr)=>(k&&arr[k-1]<p-1?'…':'')+btn('page',p+1,p===i?'active':'','',`data-v="${p}"`)).join('')}${btn('page',ic('ChevronRight','mini'),'icon','下一页',`data-v="${i+1}" ${i===n-1?'disabled':''}`)}</div></div>`;
+}
+function empty(){return `<div class="empty">${ic('SearchX')}<h2>没有匹配的目标</h2>${btn('reset','显示全部 '+sets.length+' 台','lined')}</div>`}
+function table(){
+ const B=state.mode==='B';
+ const columns=[['ip','目标 IP'],...(!B?[['s','状态']]:[]),[2,'最近'],[3,'平均'],[5,'峰值'],...(!B?[[6,'抖动']]:[]),[7,'丢包率'],[8,'区间丢包']];
+ const header=columns.map(([k,t])=>{
+  const sorted=k===state.sort;
+  return `<th class="${k==='ip'||k==='s'?'left':''} ${sorted?'sorted':''}" ${sorted?`aria-sort="${state.dir===1?'ascending':'descending'}"`:''}>${k==='s'?t:btn('sort',t+(sorted?ic(state.dir===1?'ArrowUp':'ArrowDown'):''),'',`按${t}排序`,`data-v="${k}"`)}</th>`;
+ }).join('');
+ const rows=visible.slice(state.page*pageSize,(state.page+1)*pageSize);
+ const risk=(r,col)=>col===2&&get(r,col)>=50||col===5&&get(r,col)>=600||col===7&&get(r,col)>=1.5;
+ const content=rows.map(r=>{
+  const check=selected(r.ip),ip=r.ip;
+  return `<tr data-ip="${ip}" class="${check?'checked':''}"><td class="pick">${btn('pick',`<span class="box ${check?'on':''}">${check?ic('Check'):''}</span>`,'','对比 '+ip,`data-v="${ip}" aria-pressed="${check}"`)}</td>
+  <td class="left">${btn('detail',`<span class="host">${B?`<i title="${r.status[state.idx]}" class="dot ${ok(r)?`good`:`warning`}"></i>`:''}${ip}</span>`,'ipBtn','查看 '+ip,`data-v="${ip}"`)}</td>
+  ${B?'':`<td class="left">${badge(r)}</td>`}
+  ${(B?[2,3,5]:[2,3,5,6]).map(k=>`<td class="${B&&risk(r,k)?'focusNum':''}">${num(r,k)}</td>`).join('')}
+  <td>${B?'':`<span class="lossbar compactHide"><i style="width:${Math.min(100,(get(r,7)||0)/3*100)}%" class="${get(r,7)>=1.6?'high':''}"></i></span>`}<span class="lossval ${B&&risk(r,7)?'focusNum':''}">${value(r,7)}</span></td>
+  <td class="${get(r,8)>0?`accent`:`good`}">${delta[r.i].sent?get(r,8)+' 包':'—'}</td><td class="arrow">${ic('ChevronRight','mini')}</td></tr>`;
+ }).join('');
+ return `<section id="tableBlock" class="block"><div class="space tableTop">
+ <div class="row"><h2>${B?'排查列表':'目标列表'}</h2><span class="muted">${visible.length}</span><span class="small muted sideHide">·　延迟 / ms</span></div>
+ <div class="row controls">${search()}${B?groupSelect():filterSelect()}${btn('save',ic('FolderPlus','mini')+`<span class="sideHide">存为组</span>`,'lined','保存筛选结果为目标组',visible.length?'':'disabled')}</div></div>
+ ${state.mode==='A'?chips():''}${rows.length?`<div class="tablewrap"><table><thead><tr><th class="pick" title="勾选 2 至 5 台进行对比">${ic('Columns2','mini')}</th>${header}<th class="arrow"></th></tr></thead><tbody>${content}</tbody></table></div>${pagination(visible.length)}`:empty()}</section>`;
+}
+function viewA(){
+ const stats=totals(visible);
+ const kpis=[['正常目标',online(visible).length,`/ ${visible.length} 台`],['累计发送',fmt(stats.sent),'包'],['综合丢包率',stats.loss,'%'],['平均延迟',stats.mean,'ms']];
+ return `<div class="shell ${state.dense?'dense':''}">${sidebar()}<main class="mainA"><div class="space topA"><div class="headtext"><h1>批量 Ping</h1>${timeControl()}</div>
+ <div class="row actions">${btn('density',ic(state.dense?'ChartColumn':'Rows3')+'<span>'+(state.dense?'展开概览':'专注列表')+'</span>','lined',state.dense?'展开概览':'专注列表')}${btn('mobileMenu',ic('PanelLeft'),'lined mobileOnly','目标与网段')}${btn('paste',ic('ClipboardPaste')+'<span>粘贴目标</span>','lined','粘贴目标 · ⌘V')}${btn('export',ic('Download')+'导出','primary','导出筛选结果')}</div></div>
+ ${gatebar()}<div class="kpis">${kpis.map(([t,n,u],i)=>`<div class="kpi"><div class="row muted">${i===0?'<i class="dot good"></i>':''}${t}</div><div class="metric">${n}<span>${u}</span></div></div>`).join('')}</div>
+ <section class="chartbox"><div class="space"><h2>${state.metric===7?'逐台丢包率':'逐台延迟'} <small style="font-weight:400"> / ${unit(state.metric)}</small></h2><div class="row legend muted">${[...epochs].reverse().map(i=>`<span><i style="background:${i===state.idx?'#c65c36':'#aab3bd'}"></i>${clock[i]}</span>`).join('')}</div>${pills()}</div>
+ <canvas id="plot" aria-label="按导入顺序显示每台主机在两次快照中的${metrics[state.metric]}"></canvas></section>${table()}</main></div>`;
+}
+function viewB(){
+ const pool=baseRows().filter(r=>passesGate(r,state.gate)),h=count(pool,'hot'),l=count(pool,'loss'),p=count(pool,'peak');
+ const priority=state.filter!=='all'?state.filter:h?'hot':l?'loss':p?'peak':'all';
+ const counts=new Map(scopes.map(g=>[g.name,{g,n:0,total:0}]));
+ for(const item of pool){const bucket=counts.get(item.group);bucket.total++;if(passes(item,priority))bucket.n++}
+ const order=Array.from(counts.values()).filter(g=>g.total).sort((a,b)=>b.n-a.n||b.total-a.total);
+ const highlight=priority==='hot'?`${h} 台最近延迟 ≥ 50 ms`:priority==='loss'?`${l} 台丢包率 ≥ 1.5%`:priority==='peak'?`${p} 台峰值延迟 ≥ 600 ms`:`当前范围 · ${pool.length} 台目标`;
+ const note=priority!=='all'&&!count(pool,priority)?'当前没有命中该指标的目标。':order.length?priority==='all'?'当前范围内的目标均未触及下方三项阈值。':`${order[0].g.name} 占 ${order[0].n} 台，${order[0].n===count(pool,priority)?'占全部命中目标':'占命中目标的 '+(order[0].n/count(pool,priority)*100).toFixed(1)+'%'}。`:'请调整搜索或网段范围。';
+ const cards=[['all','全部目标',pool.length,'Layers','#235bee','#edf3ff'],['hot','最近 ≥ 50 ms',h,'Timer','#d66625','#fff0df'],['loss','丢包 ≥ 1.5%',l,'Unplug','#d44667','#ffedf1'],['peak','峰值 ≥ 600 ms',p,'Zap','#7d4ae1','#f3edff']];
+ const stat=totals(visible);
+ return `<div class="B">${topNav()}<main><section class="hero">
+ <div><div class="row eyebrow">${ic('ScanLine')}${priority==='all'?'采样概览':'优先复核'}　·　${pool.length} 台实测</div><h1>${highlight}</h1><p>${note}</p>${count(pool,priority)?btn('focusFilter','查看这 '+count(pool,priority)+' 台'+ic('ArrowRight'),'cta','',`data-v="${priority}"`):''}</div>
+ <div class="matrixSide"><div class="space"><b>目标矩阵</b><span class="row"><i class="dot" style="color:#ffcf72"></i>${filters[priority]}　·　每格 1 台</span></div><canvas id="matrix" aria-label="全部目标与待复核主机矩阵" data-f="${priority}"></canvas></div></section>
+ <div class="cards">${cards.map(([k,name,n,icon,color,bg])=>btn('filter',`<div><span class="cap">${name}</span><strong>${n}</strong></div><span class="symbol">${ic(icon)}</span>`,state.filter===k?'active':'',name,`data-v="${k}" style="--blue:${color};--light:${bg}" aria-pressed="${state.filter===k}"`)).join('')}</div>
+ ${chips()}${gatebar()}<div class="work">${table()}<aside class="block subnetList"><h2>网段分布</h2><p>${filters[priority]}　·　命中 / 总数</p>
+ ${order.map(({g,n,total})=>btn('scope',`<span><b class="mono">${g.name}</b><span><strong class="accent">${n}</strong> / ${total}</span></span><span class="track"><i style="width:${n/total*100}%"></i></span>`,`rank ${state.group===g?'active':''}`,'',`data-v="n${scopes.indexOf(g)}"`)).join('')}
+ <div class="proof"><span>综合丢包率</span><b>${stat.loss}%</b></div><div class="proof"><span>已收 / 已发</span><b>${fmt(stat.received)} / ${fmt(stat.sent)}</b></div>
+ ${btn('source',ic('Database','mini')+'查看数据来源','lined')}</aside></div></main></div>`;
+}
+
+
+function spanStats(r){
+ const sent=get(r,0,1)-(single?0:get(r,0,0)),received=get(r,1,1)-(single?0:get(r,1,0));
+ return {sent,received,lost:sent-received};
+}
+function ok(r,index=state.idx){return r.status[index]==='正常'&&get(r,1,index)>0}
+function passesGate(r,key){
+ if(key==='all')return true;
+ if(key==='up')return ok(r);
+ const s=spanStats(r);
+ const clean=ok(r,1)&&s.sent>0&&s.lost===0;
+ return key==='clean'?clean:!clean;
+}
+function gatebar(){
+ const pre=baseRows().filter(r=>passes(r,state.filter));
+ const parts=[['all','全部','Layers','显示当前范围全部目标'],['up','只看连通','CircleCheck','所选快照状态正常，允许历史丢包'],['clean','区间零丢包','ShieldCheck','以末次快照状态为准，统计窗口内有采样、零丢包'],['review','待复核','ScanSearch','两次快照间有丢包、无采样或所选快照状态异常']];
+ return `<div class="gate"><div class="gateTabs">${parts.map(([key,label,name,title])=>btn('gate',ic(name,'mini')+label+`<span>${pre.filter(r=>passesGate(r,key)).length}</span>`,key===state.gate?'active':'',title,`data-v="${key}" aria-pressed="${state.gate===key}"`)).join('')}</div>
+ <div class="row gateTools">${btn('gateInfo',ic('CircleHelp','mini'),'icon','查看上线核对口径')+btn('handover',ic('ClipboardList','mini')+'交接单','copyUp','按区间拆分上线交接清单')}${btn('copyUp',ic('Copy','mini')+'复制连通 IP','copyUp','复制当前结果中状态正常的 IP',visible.some(r=>ok(r))?'':'disabled')}</div></div>`;
+}
+
+function orderedBy(rows,col,dir){
+ const key=[state.idx,col,dir].join('/');
+ if(!orderCache.has(key)){
+  const sorted=col==='ip'?(dir===1?sortedIP:[...sortedIP].reverse()):[...sets].sort((a,b)=>Number(get(a,col)==null)-Number(get(b,col)==null)||dir*(get(a,col)-get(b,col))||a.i-b.i);
+  orderCache.set(key,sorted);
+ }
+ const allowed=new Set(rows);
+ return orderCache.get(key).filter(r=>allowed.has(r));
+}
+
+const online=list=>list.filter(r=>ok(r));
+const zero=list=>list.filter(r=>passesGate(r,'clean'));
+const pending=list=>list.filter(r=>passesGate(r,'review'));
+function lossInSpan(rows){return rows.reduce((sum,r)=>sum+delta[r.i].lost,0)}
+const datestr=idx=>day[idx]+' '+clock[idx].split(' ').at(-1);
+function handoverPanel(){
+ const entries=[['只看连通',online(visible),'copyUp'],['区间零丢包',zero(visible),'copyClean'],['待复核',pending(visible),'copyReview']];
+ const total=visible.reduce((s,r)=>s+delta[r.i].sent,0);
+ show('handover','上线交接单',`<p class="sub">${day[1]}　${momentText()} · ${visible.length} 台</p>
+ <div class="row" style="gap:0;height:9px;border-radius:6px;background:var(--line);overflow:hidden"><i style="background:var(--alive);height:100%;width:${zero(visible).length/Math.max(1,visible.length)*100}%"></i><i style="background:#d99948;height:100%;flex:1"></i></div><p class="hint" style="margin:10px 0">区间发送 ${fmt(total)} 包，丢失 ${fmt(lossInSpan(visible))} 包。只看连通按 ${clock[state.idx]} 快照状态统计。</p>
+ ${entries.map(([label,list,action])=>`<div class="statRow"><span>${label}　<b>${list.length} 台</b></span>${btn(action,ic('Copy','mini')+'复制 IP','lined small','复制'+label+' IP',list.length?'':'disabled')}</div>`).join('')}
+ ${state.subset?.unmatched?.length?`<div class="statRow"><span>缺少快照　<b>${state.subset.unmatched.length} 台</b></span>${btn('copyUnseen',ic('Copy','mini')+'复制 IP','lined small')}</div>`:''}
+ <footer>${btn('copyTable','复制到 Excel','lined')}${btn('copySummary','复制交接摘要','primary','',''+(visible.length?'':'disabled'))}</footer>`);
+}
+
+function reviewSummary(rows){
+ const t=totals(rows);
+ return [`批量 Ping 核对｜${datestr(state.idx)}（北京时间）`,
+ `匹配范围 ${rows.length} 台，快照状态正常 ${online(rows).length} 台。${state.subset?.unmatched?.length?'原清单另有 '+state.subset.unmatched.length+' 台没有快照，待补测。':''}`,
+ `${momentText()} ${single?'累计':'区间'}零丢包 ${zero(rows).length} 台，待复核 ${pending(rows).length} 台，${single?'累计':'新增'}丢包 ${fmt(lossInSpan(rows))} 包。`,
+ `截至所选时刻累计发送 ${fmt(t.sent)} 包，接收 ${fmt(t.received)} 包，综合丢包率 ${t.loss}%。`,
+ '统计来自 ICMP 快照，业务服务可用性仍需单独确认。'].join('\n');
+}
+function parseList(text){
+ const ips=[],unmatched=[],invalid=[],seen=new Set();
+ let dup=0;
+ const tokenize=/"(?:[^"]|"")*"(?=[\s,，;；、]|$)|[^\s,，;；、"]+(?=[\s,，;；、]|$)|[\s,，;；、]+/uy;
+ const tokens=[];
+ while(tokenize.lastIndex<text.length){
+  const match=tokenize.exec(text);
+  if(!match)return {ips,unmatched,invalid:['CSV 引号或分隔符有误，请修正后再核对'],dup};
+  if(!/^[\s,，;；、]/u.test(match[0]))tokens.push(match[0]);
+ }
+ for(let token of tokens){
+  if(token.startsWith('"'))token=token.slice(1,-1).replaceAll('""','"').trim();
+  if(!token)continue;
+  if(atlas?!/^\d{1,10}$/.test(token):!isV4(token)){invalid.push(token);continue}
+  if(seen.has(token)){dup++;continue}
+  seen.add(token);
+  if(hosts.has(token))ips.push(token);else unmatched.push(token);
+ }
+ return {ips,unmatched,invalid,dup};
+}
+function exported(rows){
+ let header=[idsName,'快照时间（北京时间）','状态','最近 (ms)','平均 (ms)','最小 (ms)','最大 (ms)','抖动 (ms)','丢包率 (%)','已发送','已接收','区间开始','区间结束','末次状态','区间发送','区间接收','区间丢包','区间核对'];
+ if(single)header=header.map(item=>item.replace('区间','本次'));
+ return [header,...rows.map(r=>{
+  const d=delta[r.i];
+  return [r.ip,datestr(state.idx),r.status[state.idx],...[2,3,4,5,6,7].map(k=>num(r,k)),get(r,0),get(r,1),single?'—':atlas?stamp+' 17:36:00':datestr(0),datestr(1),r.status[1],d.sent,d.received,d.sent?d.lost:'—',passesGate(r,'clean')?(single?'累计零丢包':'区间零丢包'):'待复核'];
+ })];
+}
+async function copyText(text,message){
+ if(!text){toast('当前没有可复制的内容');return}
+ let done=false;
+ try{await navigator.clipboard.writeText(text);done=true}catch{}
+ if(!done){
+   const el=document.createElement('textarea');el.value=text;el.style='position:fixed;top:0;left:-9999px';
+   document.body.append(el);el.select();
+   try{done=document.execCommand('copy')}catch{}
+   el.remove();
+ }
+ if(done)toast(message);
+ else {show('copy','复制结果','<textarea rows="10" readonly id="manual"></textarea>');$('#manual').value=text;$('#manual').select()}
+}
+function download(text,name,type){
+ const url=URL.createObjectURL(new Blob([text],{type}));
+ const a=document.createElement('a');a.href=url;a.download=name;a.click();
+ setTimeout(()=>URL.revokeObjectURL(url),1500);
+}
+function resetFilters(){
+ Object.assign(state,{query:'',subset:null,filter:'all',gate:'all',group:null,page:0});
+}
+function setSubset(ips,name){
+ resetFilters();state.subset={ips,name};refresh();
+}
+function refresh(){state.page=0;closePanel();render()}
+function setGroup(id){
+ state.subset=null;state.group=id?(id[0]==='n'?scopes:groups)[Number(id.slice(1))]:null;
+ state.query='';state.page=0;closePanel();render();
+}
+function pick(ip){
+ const i=state.chosen.indexOf(ip);
+ if(i>=0)state.chosen.splice(i,1);
+ else{
+  if(state.chosen.length===5){toast('最多同时对比 5 台，请先移出一台');return}
+  state.chosen.push(ip);
+ }
+ render();
+ if(modal==='detail')details(ip);
+ if(modal==='compare')compare();
+}
+function toast(message){
+ if(atlas)message=message.replaceAll(" IP"," ID");
+ const el=$('#toast');el.textContent=message;el.hidden=false;clearTimeout(toastTimer);
+ toastTimer=setTimeout(()=>el.hidden=true,2400);
+}
+function hideTip(){hoverIp=null;$('#tip').hidden=true}
+
+
+function rightInfo(ip){
+ const r=hosts.get(ip);
+ if(!r||!visible.length)return empty();
+ const k=state.metric;
+ return `<div class="space small"><span class="muted row">${ic('Crosshair','mini')}当前目标</span>${badge(r)}</div>
+ <div class="space" style="margin:14px 0 5px"><b class="bigip">${ip}</b>${btn('copyIP',ic('Copy'),'icon','复制 IP',`data-v="${ip}"`)}</div>
+ ${btn('scope',r.group+ic('ArrowUpRight','mini'),'tag mono','查看同网段',`data-v="n${groupNets.indexOf(r.group)}"`)}
+ <div class="small muted" style="margin-top:23px">${metrics[k]} · ${clock[state.idx]}</div>
+ <div class="heroVal mono"><b>${num(r,k)}</b>${unit(k)}</div>
+ <div class="epoch">${epochs.map(i=>btn('time',clock[i],state.idx===i?'active':'','切换到 '+clock[i],`data-v="${i}"`)).join('')}</div>
+ <div class="data">${[2,3,5,6,7,0].map(n=>`<div><small>${metrics[n]||'发送包数'}</small><b>${n?value(r,n):fmt(get(r,0))}</b></div>`).join('')}</div>
+ <div class="split">${btn('pick',ic(selected(ip)?'Check':'Plus')+(selected(ip)?'移出对比':'加入对比'),'primary grow','',`data-v="${ip}"`)}${btn('detail','查看详情','lined','',`data-v="${ip}"`)}</div>
+ <div class="space" style="margin-bottom:9px"><h3>${metrics[k]}最高</h3><small>${Math.min(5,visible.length)} 台</small></div>
+ ${by(visible,k,-1).slice(0,5).map(x=>btn('focus',`<span>${x.ip}</span><span>${value(x,k)}</span>`,`rankIP ${x.ip===ip?'active':''}`,'',`data-v="${x.ip}"`)).join('')}`;
+}
+function viewC(){
+ return `<div class="C">${topNav()}<main class="cWork"><section class="cOrbit"><div class="space wrap"><h1>网段星图</h1><div class="row wrap">${pills()}${groupSelect()}${btn('save',ic('FolderPlus'),'lined','将当前范围存为组',visible.length?'':'disabled')}</div></div>
+ ${gatebar()}${chips()}<canvas id="space" aria-label="按网段排列的目标星图，点选主机或拖动框选范围"></canvas>
+ <div class="cFoot"><div class="row" id="scale"></div><div class="row">${ic('BoxSelect','mini')}拖动框选　·　点网段聚焦</div>${btn('reset',ic('Scan','mini')+'显示全部','small')}</div></section>
+ <aside class="inspectC">${rightInfo(state.focus)}</aside></main></div>`;
+}
+function scopeSignature(){return JSON.stringify([state.mode,state.query,state.filter,state.gate,state.group?.name,state.subset?.name,state.idx,state.sort,state.dir])}
+function sync(){
+ visible=by(baseRows().filter(r=>passes(r,state.filter)&&passesGate(r,state.gate)),state.sort,state.dir);
+ if(!visible.some(r=>r.ip===state.focus))state.focus=by(visible,state.metric,-1)[0]?.ip;
+ state.page=Math.min(state.page,Math.max(0,Math.ceil(visible.length/pageSize)-1));
+}
+function render(){
+ pointList=[];ringLabels=[];plotData=null;
+ const tableScroll=$('#tableBlock .tablewrap');
+ const keep=tableScroll&&+tableScroll.dataset.page===state.page&&tableScroll.dataset.scope===scopeSignature();
+ const y=keep?tableScroll.scrollTop:0,x=keep?tableScroll.scrollLeft:0;
+ sync(); hideTip();document.body.dataset.mode=state.mode;
+ $('#app').innerHTML=termText(state.mode==='A'?viewA():state.mode==='B'?viewB():viewC());
+ const newTable=$('#tableBlock .tablewrap');
+ if(newTable){newTable.dataset.page=state.page;newTable.dataset.scope=scopeSignature();newTable.scrollTop=y;newTable.scrollLeft=x}
+ $('#switch').innerHTML=modes.map(([id,name,desc],i)=>btn('mode',`<b>${id}</b>${name}`,'',`${desc} · ⌥${i+1}`,`data-v="${id}" aria-pressed="${id===state.mode}"`)).join('');
+ $('#switch').innerHTML+='<span class="switchSpace"></span>'+btn('settings','<img src="'+iconData(logo)+'" alt="">','switchAction','更换图标与分享')+btn('link',ic('Link'),'switchAction','复制公开版分享链接');
+ document.querySelector('.compareStrip')?.remove();
+ if(state.chosen.length){
+  document.body.insertAdjacentHTML('beforeend',`<div class="compareStrip row">${btn('clearPicks',ic('X','mini'),'icon','清空对比清单')}<b class="small">已选 ${state.chosen.length} / 5 台</b>${btn('compare','对比'+ic('ArrowRight','mini'),'primary')}</div>`);
+ }
+ requestDraw();
+}
+function requestDraw(){cancelAnimationFrame(drawHandle);drawHandle=requestAnimationFrame(draw)}
+function draw(){
+ pointList=[];ringLabels=[];plotData=null;
+ const cv=$('canvas');if(!cv||cv.offsetWidth===0)return;
+ const box=cv.getBoundingClientRect(),w=box.width,h=box.height,dpr=Math.min(window.devicePixelRatio||1,3);
+ if(!w||!h)return;
+ cv.width=Math.round(w*dpr);cv.height=Math.round(h*dpr);
+ const ctx=cv.getContext('2d');
+ ctx.scale(dpr,dpr);
+ ctx.textBaseline='middle';
+ ctx.font='11px -apple-system,BlinkMacSystemFont,sans-serif';
+ canvasSize={w,h};
+ if(!visible.length&&!(cv.id==='matrix'&&baseRows().length)){ctx.textAlign='center';ctx.fillStyle=state.mode==='B'?'#fff':'#88949a';ctx.fillText('当前筛选没有匹配的主机',w/2,h/2);if($('#scale'))$('#scale').textContent='';return}
+ const ordered=[...visible].sort((a,b)=>a.i-b.i);
+ if(cv.id==='plot')drawChart(ctx,w,h,ordered);
+ if(cv.id==='matrix')drawMatrix(ctx,w,h,cv.dataset.f);
+ if(cv.id==='space')drawSpace(ctx,w,h,ordered);
+}
+function drawChart(ctx,w,h,rows){
+ const k=state.metric,left=35,right=w-6,top=12,bottom=h-23;
+ const hi=Math.max(...rows.flatMap(r=>[get(r,k,0),get(r,k,1)]));
+ const rough=Math.max(k===7?.25:1,hi/4),power=10**Math.floor(Math.log10(rough));const step=([1,2,2.5,5,10].find(v=>v*power>=rough)||10)*power;
+ const ceiling=Math.max(step,Math.ceil(hi/step)*step);
+ const X=i=>rows.length===1?(right+left)/2:left+i*(right-left)/(rows.length-1),Y=y=>bottom-y*(bottom-top)/ceiling;
+ ctx.fillStyle='#86857e';ctx.textAlign='right';ctx.lineWidth=1;
+ for(let n=0;n<=ceiling;n+=step){
+   ctx.fillText(Number(n.toFixed(2))+(k===7?'%':''),left-9,Y(n));
+   ctx.beginPath();ctx.strokeStyle='#eae8e1';ctx.setLineDash(n?[3,4]:[]);ctx.moveTo(left,Y(n));ctx.lineTo(right,Y(n));ctx.stroke();
+ }
+ ctx.setLineDash([]);
+ const ticks=Math.min(rows.length,Math.max(2,Math.floor((right-left)/115)));
+ for(let j=0;j<ticks;j++){
+   const i=ticks===1?0:Math.round(j*(rows.length-1)/(ticks-1));
+   ctx.textAlign=ticks===1?'center':j===0?'left':j===ticks-1?'right':'center';
+   ctx.fillText(rows[i].ip,X(i),h-6);
+ }
+ for(const idx of (single?[1]:[1-state.idx,state.idx])){
+   const current=idx===state.idx;
+   const path=new Path2D();
+   let connected=false,missing=false;
+   rows.forEach((r,i)=>{
+     if(get(r,k,idx)==null){connected=false;missing=true;return}
+     path[connected?'lineTo':'moveTo'](X(i),Y(get(r,k,idx)));connected=true;
+   });
+   if(current&&rows.length>1&&!missing){
+    const area=new Path2D(path);
+    area.lineTo(right,bottom);area.lineTo(left,bottom);area.closePath();
+    const g=ctx.createLinearGradient(0,top,0,bottom);
+    g.addColorStop(0,'#dc704552');g.addColorStop(1,'#d45a2410');ctx.fillStyle=g;ctx.fill(area);
+   }
+   ctx.strokeStyle=current?'#c65c36':'#a7b2be';ctx.lineWidth=current?1.8:1.3;ctx.lineJoin='round';ctx.stroke(path);
+   if(rows.length<55||missing)rows.forEach((r,i)=>{if(get(r,k,idx)==null)return;ctx.fillStyle=ctx.strokeStyle;ctx.beginPath();ctx.arc(X(i),Y(get(r,k,idx)),2.6,0,Math.PI*2);ctx.fill()});
+ }
+ const at=rows.findIndex(r=>r.ip===hoverIp);
+ if(at>=0){
+   ctx.strokeStyle='#cbbcaf';ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(X(at),top);ctx.lineTo(X(at),bottom);ctx.stroke();
+   for(const idx of (single?[1]:[1-state.idx,state.idx])){if(get(rows[at],k,idx)==null)continue;ctx.beginPath();ctx.arc(X(at),Y(get(rows[at],k,idx)),4,0,Math.PI*2);ctx.fillStyle=idx===state.idx?'#c65c36':'#8797a9';ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}
+ }
+ plotData={left,right,rows};
+}
+function drawMatrix(ctx,w,h,priority){
+ const rows=baseRows().filter(r=>passesGate(r,state.gate));
+ if(!rows.length)return;
+ const cols=Math.max(1,Math.ceil(Math.sqrt(rows.length*w/h))),lines=Math.ceil(rows.length/cols);
+ const cw=w/cols,ch=h/lines;
+ pointList=[];
+ rows.forEach((r,i)=>{
+  const x=(i%cols+.5)*cw,y=(Math.floor(i/cols)+.5)*ch;
+  const size=Math.min(23,Math.min(cw,ch)*.75);
+  ctx.fillStyle=passes(r,priority)?'#ffcf72':!passes(r,state.filter)||!passesGate(r,state.gate)?'#ffffff2d':'#b9deffab';
+  ctx.beginPath();ctx.roundRect(x-size/2,y-size/2,size,size,Math.min(2,size/4));ctx.fill();
+  if(r.ip===hoverIp||selected(r.ip)){ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}
+  pointList.push({x,y,r,hit:Math.max(cw,ch)*.65});
+ });
+}
+const TAU=Math.PI*2;
+function colorScale(t){
+ const palette=[[80,214,196],[122,175,243],[171,138,252],[242,188,117]];
+ const pos=Math.min(2.999,Math.max(0,t*3)),i=Math.floor(pos),f=pos-i;
+ return 'rgb('+palette[i].map((v,j)=>Math.round(v+(palette[i+1][j]-v)*f)).join(',')+')';
+}
+function drawSpace(ctx,w,h,rows){
+ const k=state.metric;
+ const clustered=new Map();
+ for(const row of rows){
+   if(!clustered.has(row.group))clustered.set(row.group,[]);
+   clustered.get(row.group).push(row);
+ }
+ const nets=scopes.filter(g=>clustered.has(g.name)).map(g=>({g,rows:clustered.get(g.name)}));
+ const nums=rows.map(r=>get(r,k)).filter(Number.isFinite),lo=nums.length?Math.min(...nums):0,hi=nums.length?Math.max(...nums):0,range=hi-lo||1;
+ const small=w<530;
+ const cx=w/2,cy=h/2,R=Math.min(w*(small?.305:.342),h*.394),inner=R*.405;
+ const point=(a,r)=>({x:cx+Math.cos(a)*r,y:cy+Math.sin(a)*r});
+ const line=(a,b,color,weight=1)=>{ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineWidth=weight;ctx.strokeStyle=color;ctx.stroke()};
+ const arc=(r,a,b,color,weight=1)=>{ctx.beginPath();ctx.arc(cx,cy,r,a,b);ctx.strokeStyle=color;ctx.lineWidth=weight;ctx.stroke()};
+ const circle=(x,y,r,color)=>{ctx.beginPath();ctx.arc(x,y,r,0,TAU);ctx.fillStyle=color;ctx.fill()};
+ const label=(s,x,y,size,color,align='center',weight=440,font='Menlo,monospace')=>{ctx.font=`${weight} ${size}px ${font}`;ctx.fillStyle=color;ctx.textAlign=align;ctx.fillText(s,x,y)};
+ let back=ctx.createRadialGradient(cx,cy,inner*.6,cx,cy,R*1.18);
+ back.addColorStop(0,'#0f1b21');back.addColorStop(.5,'#15323a77');back.addColorStop(1,'#0e202500');
+ circle(cx,cy,R*1.18,back);
+ for(let m=0;m<5;m++){ctx.setLineDash(m===0?[]:[1,4]);arc(inner+m*(R-inner)/4,0,TAU,'#39616b',.8)}
+ ctx.setLineDash([]);
+ for(let j=0;j<180;j++){const a=j*TAU/180;line(point(a,R*1.01),point(a,R*(j%5?1.021:1.042)),j%5?'#37505a':'#537583',.9)}
+ let angle=-Math.PI/2+.02;
+ const gap=Math.min(.042,1/nets.length),portion=TAU-nets.length*gap,extra=nets.length===1?0:Math.min(.115,1.6/nets.length);
+ pointList=[];ringLabels=[];
+ for(const {g,rows:members} of nets){
+  const width=extra+(portion-extra*nets.length)*members.length/rows.length;
+  const mid=angle+width/2;
+  const groupColor=(hoverIp&&net(hoverIp)===g.name)||g.name===net(state.focus||'')?'#74dfcd':'#426a72';
+  arc(R,angle,angle+width,groupColor,1.3);
+  arc(inner,angle,angle+width,groupColor,1);
+  line(point(angle,inner+6),point(angle,R-4),'#345059',.6);
+  const anchor=point(mid,R*1.04);
+  ringLabels.push({g,anchor,mid,x:anchor.x,y:anchor.y,side:Math.cos(mid)>0?1:-1});
+  members.sort((a,b)=>ipNum(a.ip)-ipNum(b.ip)).forEach((r,i)=>{
+    const a=angle+width*(i+.5)/members.length,t=get(r,k)==null?0:(get(r,k)-lo)/range;
+    const radial=inner+R*.075+Math.sqrt(t)*R*.455;
+    const end=point(a,radial),start=point(a,inner+3),color=get(r,k)==null?`#667583`:colorScale(t);
+    const on=[state.focus,hoverIp].includes(r.ip)||selected(r.ip);
+    ctx.globalAlpha=on?.98:.64;
+    line(start,end,color,on?2:Math.min(2.4,R*width/members.length*.47));
+    ctx.globalAlpha=1;
+    if(on||t>.65){ctx.shadowBlur=10;ctx.shadowColor=color}
+    circle(end.x,end.y,on?4.3:Math.min(3,Math.max(1.1,R*width/members.length*.34)),color);
+    ctx.shadowBlur=0;
+    if(on){ctx.beginPath();ctx.arc(end.x,end.y,7,0,TAU);ctx.strokeStyle=selected(r.ip)?'#fff':'#91fded';ctx.lineWidth=1.2;ctx.stroke()}
+    pointList.push({x:end.x,y:end.y,r,hit:11});
+  });
+  angle+=width+gap;
+ }
+ if(nets.length>Math.min(15,Math.floor(h/28)))ringLabels=ringLabels.filter(e=>state.focus&&net(state.focus)===e.g.name);
+ for(const dir of [-1,1]){
+  const entries=ringLabels.filter(l=>l.side===dir).sort((a,b)=>a.y-b.y);
+  const minGap=small?24:34;
+  let top=12;
+  entries.forEach(e=>{e.y=Math.max(top,e.y);top=e.y+minGap});
+  let bottom=h-13;
+  entries.reverse().forEach(e=>{e.y=Math.min(e.y,bottom);bottom=e.y-minGap});
+  for(const e of entries){
+   const name=matrixGroup(e.g.name);
+   const full=small?name:e.g.name;
+   const size=small?9.5:11.5,len=full.length*size*.61;
+   const x=cx+dir*Math.min(w/2-len-5,Math.max(R*.34,Math.abs(e.anchor.x-cx)+R*.125));
+   if(Math.abs(x-cx)<Math.abs(e.anchor.x-cx)+6)e.y=cy+(e.y<cy?-1:1)*Math.min(h/2-10,Math.abs(e.y-cy)+R*.14);
+   const align=dir>0?'left':'right';
+   const pathY=e.y;
+   const isActive=state.focus&&net(state.focus)===e.g.name;
+   if(Math.abs(x-cx)>Math.abs(e.anchor.x-cx)+6)line(e.anchor,{x:x-dir*5,y:pathY},isActive?'#5aac9a':'#46616a',1);
+   label(full,x,pathY,size,isActive?'#84f5d9':'#adc2c8',align);
+   e.rect=[dir>0?x-5:x-len-5,pathY-11,len+10,22];
+  }
+ }
+ const center=hosts.get(hoverIp)||hosts.get(state.focus);
+ circle(cx,cy,inner-5,'#0d191f');
+ const cent=hoverIp&&center?num(center,k):String(rows.length);
+ label(cent,cx,cy-3,Math.min(inner*.55,52),'#e6fcfa','center',530,'-apple-system,BlinkMacSystemFont,sans-serif');
+ label(hoverIp?unit(k):'个目标',cx,cy+inner*.4,Math.max(10,Math.min(14,inner*.17)),'#87bcb7','center',450,'-apple-system,sans-serif');
+ label(hoverIp?(atlas?'#'+hoverIp:hoverIp):nets.length+(atlas?' 个探针组':' 个网段'),cx,cy-inner*.47,Math.max(8,Math.min(inner*.135,12)),'#82abae','center',460,hoverIp?'Menlo,monospace':'-apple-system,sans-serif');
+ if(rubber){const{x,y,bx,by}=rubber;ctx.fillStyle='#61e5cb18';ctx.fillRect(x,y,bx-x,by-y);ctx.strokeStyle='#61e5cb';ctx.setLineDash([3,3]);ctx.strokeRect(x,y,bx-x,by-y)}
+ $('#scale').innerHTML=`<span>${lo.toFixed(k===7?1:2)}</span><i class="scale"></i><span>${hi.toFixed(k===7?1:2)} ${unit(k)}</span>`;
+}
+
+
+let previousFocus,editGroup,groupMembers;
+function show(id,title,html,wide=false){
+ loadVersion++;
+ if(!modal)previousFocus=document.activeElement;
+ modal=id;hideTip();
+ $('#portal').innerHTML=`<div class="backdrop"><section class="panel ${wide?'wide':''}" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+ <header class="space"><h2 id="dialogTitle">${esc(title)}</h2>${btn('close',ic('X'),'icon','关闭')}</header>${termText(html)}</section></div>`;
+ document.body.style.overflow='hidden';
+ const input=$('#portal #pasteText, #portal input:not([hidden]):not([type=file]):not([type=checkbox]), #portal textarea');
+ (input||$('#portal header button')).focus({preventScroll:true});
+}
+function closePanel(){
+ loadVersion++;
+ if(!modal)return;
+ $('#portal').replaceChildren();modal='';document.body.style.overflow='';
+ if(previousFocus?.isConnected)previousFocus.focus({preventScroll:true});
+}
+function details(ip){
+ const r=hosts.get(ip);
+ const d=delta[r.i];
+ const deltaLabel=!d.sent?'未采样':d.lost?`${single?'累计':'区间'}丢 ${d.lost} 包`:passesGate(r,'clean')?'区间零丢包':'待复核';
+ show('detail',ip,`<div class="space"><span class="row">${badge(r)}　·　${clock[state.idx]}</span>${btn('copyIP',ic('Copy','mini')+'复制 IP','lined small','',`data-v="${ip}"`)}</div>
+ <div class="field"><div class="space"><b>${deltaLabel} · 末次${r.status[1]}</b><small>${momentText()}</small></div>
+ <p class="hint" style="margin-top:7px">发送 ${d.sent} 包　收到 ${d.received} 包　区间丢包率 ${d.sent?(100*d.lost/d.sent).toFixed(2)+'%':'—'}</p></div>
+ <div class="tablewrap"><table class="compare"><thead><tr><th class="left">实测快照</th>${epochs.map(i=>`<th class="${state.idx===i?'accent':''}">${clock[i]}</th>`).join('')}</tr></thead>
+ <tbody>${[2,3,4,5,6,7,0,1].map(k=>`<tr><td>${metrics[k]||({4:'最小延迟',0:'累计发送',1:'累计接收'})[k]}</td>${epochs.map(i=>`<td>${k<2?fmt(get(r,k,i)):value(r,k,i)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+ <footer>${btn('scope','查看同网段','lined','',`data-v="n${groupNets.indexOf(r.group)}"`)}${btn('pick',ic(selected(ip)?'Check':'Plus')+(selected(ip)?'移出对比':'加入对比'),'primary','',`data-v="${ip}"`)}${state.chosen.length>1?btn('compare','对比 '+state.chosen.length+' 台','lined'):''}</footer>`);
+}
+function compare(){
+ const rows=state.chosen.map(ip=>hosts.get(ip));
+ const quick=by(visible,state.metric,-1).filter(r=>!selected(r.ip)).slice(0,5);
+ const head=rows.map(r=>`<th class="mono">${r.ip}${btn('pick',ic('X','mini'),'icon','移出 '+r.ip,`data-v="${r.ip}"`)}</th>`).join('');
+ const summary=rows.length?`<div class="tablewrap"><table class="compare"><thead><tr><th class="left">${clock[state.idx]}</th>${head}</tr></thead><tbody>
+ ${[2,3,5,6,7,8].map(k=>{
+    const vals=rows.map(r=>get(r,k)),max=Math.max(...vals);
+    return `<tr><td>${metrics[k]||'区间丢包'}</td>${rows.map((r,i)=>`<td class="${vals[i]===max&&Math.min(...vals)!==max?'accent':''}">${k===8?(vals[i]==null?'—':vals[i]+' 包'):value(r,k)}<div class="meter"><i style="width:${max?vals[i]/max*100:0}%"></i></div></td>`).join('')}</tr>`;
+ }).join('')}</tbody></table></div>`:'<p class="sub">勾选目标，最多同时对比 5 台。</p>';
+ show('compare',`主机对比 · ${rows.length} / 5`,summary+`<p class="hint">区间丢包按 ${momentText()} 的收发增量计算。</p>
+ ${quick.length&&rows.length<5?`<div class="field"><p class="sub">从当前范围加入 · 按${metrics[state.metric]}降序</p><div class="row wrap">${quick.map(r=>btn('pick',ic('Plus','mini')+r.ip,'lined mono small','',`data-v="${r.ip}"`)).join('')}</div></div>`:''}
+ <footer>${rows.length?btn('clearPicks','清空对比','muted')+btn('copyPicks','复制对比表','lined')+btn('savePicks','存为目标组','primary'):btn('close','返回选择','primary')}</footer>`,true);
+}
+function pastePanel(text=''){
+ show('paste','核对上线清单',`<p class="sub">${atlas?`粘贴探针 ID 核对公开样本，或直接载入自己的批量 Ping 报告。`:`粘贴 Excel 多列 IP，或选择 TXT、CSV 文件，与 ${sets.length} 个目标核对。`}</p>
+ <div class="row wrap">${btn('paste64',ic('FileSpreadsheet','mini')+'载入 '+groups[0].ips.length+' 台双列清单','lined small')}${btn('file',ic('Upload','mini')+'打开清单','lined small')}${btn('import',ic('FileJson','mini')+'载入报告','lined small')}<input hidden id="file" type="file" accept=".txt,.csv,.tsv,text/plain,text/csv"></div>
+ <label for="pasteText">待核对${atlas?`探针 ID`:` IP`}</label><textarea id="pasteText" spellcheck="false" rows="6" maxlength="300000"></textarea><div id="matchResult" aria-live="polite"></div><footer>${btn('copyMissing','复制未匹配 IP','lined')}${btn('applyPaste','查看匹配目标','primary')}</footer>`);
+ $('#pasteText').value=text;updateMatch();
+}
+function updateMatch(){
+ const raw=$('#pasteText').value;
+ const {ips,unmatched,invalid,dup}=parseList(raw);
+ const zeroCount=zero(ips.map(ip=>hosts.get(ip))).length;
+ $('#matchResult').innerHTML=raw.trim()?`<div class="row wrap" style="margin:10px 0"><b class="good">匹配 ${ips.length}</b><b>未匹配 ${unmatched.length}</b><small>已去重 ${dup}　格式待查 ${invalid.length}</small></div><p class="hint">匹配主机中，区间零丢包 ${zeroCount} 台，待复核 ${ips.length-zeroCount} 台。</p>
+ ${unmatched.length?`<p class="hint" style="margin-top:10px">下列地址在快照里没有记录，连通性未知。</p><div class="mono" style="max-height:88px;overflow:auto;font-size:12px">${unmatched.map(esc).join('　')}</div>`:''}
+ ${invalid.length?`<p class="hint" style="overflow-wrap:anywhere">格式待查　${invalid.slice(0,10).map(x=>esc(x.slice(0,60))).join('　')}</p>`:''}`:'<p class="hint">支持 Tab、换行、逗号及空格分隔。粘贴内容只在本页处理。</p>';
+ $('#portal [data-do=applyPaste]').disabled=!ips.length;
+ $('#portal [data-do=copyMissing]').hidden=!unmatched.length;
+}
+function editPanel(index=null,picks=false){
+ editGroup=index===null?null:groups[index];
+ groupMembers=editGroup?editGroup.ips:[...(picks?state.chosen:visible.map(r=>r.ip))];
+ if(!groupMembers.length){toast('请先选择目标');return}
+ show('save',editGroup?'重命名目标组':'保存为目标组',`<p class="sub">${groupMembers.length} 台目标 · 本页会话内可复用，关闭页面前可导出。</p>
+ <label for="groupName">目标组名称</label><input autocomplete="off" maxlength="60" id="groupName" value="${esc(editGroup?.name||'')}"><div class="hint" id="groupError" style="color:var(--accent);margin-top:9px"></div>
+ <footer>${btn('close','取消','lined')}${btn('saveGroup','保存','primary')}</footer>`);
+ $('#groupName').select();
+}
+function groupPanel(mobile=false){
+ const item=(g,i)=>`<div class="groupRow row">${btn('scope',ic('Folder')+`<span>${esc(g.name)}</span>`,'grow','',`data-v="g${i}"`)}<small>${g.ips.length} 台</small>${!g.original?btn('rename',ic('Pencil','mini'),'icon','重命名',`data-v="${i}"`)+btn('delete',ic('Trash2','mini'),'icon','删除',`data-v="${i}"`):''}</div>`;
+ show('groups',mobile?'目标与网段':'常用目标组',`<div class="row wrap">${btn('reset','全部目标','lined')}${btn('save',ic('Plus','mini')+'保存当前范围','primary')}${btn('compare','对比清单 '+state.chosen.length,'lined')}</div>
+ <div style="margin-top:12px">${groups.map(item).join('')}</div><p class="hint" style="margin-top:12px">新建组在本页会话内有效。</p>
+ ${mobile?`<div class="field"><div class="row wrap">${scopes.map((g,i)=>btn('scope',g.name+' · '+g.ips.length,'lined small mono','',`data-v="n${i}"`)).join('')}</div></div>${btn('network',ic('Network')+'网络环境')+btn('source',ic('Database')+'数据来源')}`:''}`);
+}
+function exportPanel(){
+ show('export','导出与交接',`<p class="sub">当前筛选结果 · ${visible.length} 台</p><div class="field" style="white-space:pre-line;line-height:1.9;font-size:13px">${esc(reviewSummary(visible))}</div>
+ <div class="row wrap">${btn('copySummary',ic('ClipboardCheck')+'复制交接摘要','lined')}${btn('copyTable',ic('Table')+'复制到 Excel','lined')}${btn('copyAll',ic('Copy')+'复制全部 IP','lined')}</div>
+ <footer>${btn('txt',ic('FileText')+'目标 TXT','lined')}${btn('csv',ic('Download')+'导出 CSV','primary')}</footer>`);
+}
+function networkPanel(){
+ const defaultRoute=source.exits?source.exits[state.idx]:source.exit;
+ show('network','网络环境',`<p class="sub">${datestr(state.idx)} · 采集时的接口与 IPv4 信息</p>${defaultRoute?`<p class="hint">默认出口　${esc(String(defaultRoute).slice(0,64))}</p>`:'<p class="hint">默认出口未知</p>'}${(source.deviceHistory?.[state.idx]||source.devices).map(([dev,ip,mask,router])=>`<div class="deviceRow"><b>${dev===defaultRoute?'默认出口':/^utun|^tun|^ppp/.test(dev)?'IPv4 隧道':'IPv4 接口'}　${esc(dev)}</b><span class="mono">${esc(ip)}</span><small>子网掩码</small><small class="mono">${esc(mask)}</small>${router?`<small>网关</small><small class="mono">${esc(router)}</small>`:''}</div>`).join('')}<p class="hint">默认出口描述本机的默认路由。快照只记录了接口信息，无法据此确认某台主机实际经过的隧道。</p><footer>${btn('source','数据来源','lined')}${btn('close','完成','primary')}</footer>`);
+}
+
+function switchMode(v){
+ if(!modes.some(x=>x[0]===v))return;
+ state.mode=v;appearanceChanged();closePanel();render();window.scrollTo(0,0);
+}
+function updateMetric(v){state.metric=Number(v);render()}
+function updateTime(i){state.idx=Number(i);refresh()}
+function setFilter(k,focus=false){
+ if(k==='reset')resetFilters();
+ else {state.filter=k;if(k!=='all'){state.sort=filterCols[k];state.dir=-1}}
+ refresh();
+ if(focus)$('#tableBlock')?.scrollIntoView({block:'start',behavior:'smooth'});
+}
+function groupSubmit(){
+ const name=$('#groupName').value.trim();
+ if(!name||groups.some(g=>g!==editGroup&&g.name.toLowerCase()===name.toLowerCase())){
+  $('#groupError').textContent=name?'已有同名目标组，请换个名称。':'请填写目标组名称。';return
+ }
+ if(editGroup)editGroup.name=name;
+ else groups.push({name,ips:groupMembers});
+ closePanel();render();toast('已保存「'+name+'」 · '+groupMembers.length+' 台');
+}
+const actions={
+ settings,logo(v){logo=+v;appearanceChanged();updateIcon();render();settings()},
+ link:()=>copyText(releaseURL,'已复制公开版链接 · 仅含公开样本'),
+ agent:()=>copyText('请从 '+releaseURL+' 下载「网络工作台」单文件原型，在本机用浏览器打开。','Agent 指令已复制'),
+ import:importPanel,loadData(){loadReports([...$('#loadData').files])},
+ density(){state.dense=!state.dense;pageSize=state.dense?50:25;state.page=0;render()},mode:switchMode, metric:updateMetric, time:updateTime, clearGroup(){state.group=null;refresh()},clearSubset(){state.subset=null;refresh()},
+ gate(k){state.gate=state.gate===k?'all':k;if(state.gate==='review'){state.sort=8;state.dir=-1}refresh()},
+ handover:handoverPanel,copyClean:()=>copyText(zero(visible).map(r=>r.ip).join('\n'),'已复制 '+zero(visible).length+' 个区间零丢包 IP'),copyReview:()=>copyText(pending(visible).map(r=>r.ip).join('\n'),'已复制 '+pending(visible).length+' 个待复核 IP'),gateInfo:()=>show('gateInfo','上线核对口径',statusHelp()),
+ clearQuery(){state.query='';refresh();$('#search')?.focus({preventScroll:true})},
+ reset(){resetFilters();refresh()},scope:setGroup,filter:setFilter,focusFilter:k=>setFilter(k,true),
+ sort(v){const k=v==='ip'?v:Number(v);state.dir=k===state.sort?-state.dir:k==='ip'?1:-1;state.sort=k;refresh()},
+ page(v){state.page=+v;render();$('#tableBlock').scrollIntoView({block:'start'})},
+ copyIP:ip=>copyText(ip,'已复制 '+ip),
+ pick,focus(ip){state.focus=ip;render()},detail:details,compare,clearPicks(){state.chosen=[];closePanel();render()},
+ source:dataInfo,network:()=>atlas?dataInfo():networkPanel(),missing:()=>show('missing','清单中未匹配的 IP',`<p class="sub">这些 IP 缺少快照记录，连通性未知。</p><textarea readonly rows="7">${state.subset.unmatched.join('\n')}</textarea><footer>${btn('copyUnseen','复制未匹配 IP','primary')}</footer>`),copyUnseen:()=>copyText(state.subset.unmatched.join('\n'),'已复制未匹配 IP'),paste:()=>pastePanel(),file:()=>$('#file').click(),
+ paste64(){
+  loadVersion++;const set=groups[0].ips;
+  const split=Math.ceil(set.length/2);
+  const a=set.slice(0,split),b=set.slice(split);
+  $('#pasteText').value=a.map((ip,i)=>ip+(b[i]?'\t'+b[i]:'')).join('\n');updateMatch();
+ },
+ applyPaste(){const parsed=parseList($('#pasteText').value);if(parsed.ips.length){resetFilters();state.subset={...parsed,name:'上线清单 · '+parsed.ips.length+' 台'};refresh()}},
+ copyMissing(){const {unmatched}=parseList($('#pasteText').value);copyText(unmatched.join('\n'),'已复制 '+unmatched.length+' 个未匹配 IP')},
+ groups:()=>groupPanel(),mobileMenu:()=>groupPanel(true),save:()=>editPanel(),savePicks:()=>editPanel(null,true),rename:v=>editPanel(+v),saveGroup:groupSubmit,
+ delete(v){const g=groups[+v];if(g.original)return;show('delete','删除本页目标组？',`<p>${esc(g.name)} · ${g.ips.length} 台</p><footer>${btn('groups','取消','lined')}${btn('confirmDelete','确认删除','danger lined','',`data-v="${+v}"`)}</footer>`)},
+ confirmDelete(v){if(groups[v].original)return;if(groups[v]===state.group)state.group=null;groups.splice(+v,1);render();groupPanel()},
+ export:()=>visible.length?exportPanel():toast('当前范围没有可导出的记录'),
+ copyAll:()=>copyText(visible.map(r=>r.ip).join('\n'),'已复制 '+visible.length+' 个 IP'),
+ copyUp:()=>{const list=online(visible);copyText(list.map(r=>r.ip).join('\n'),'已复制 '+list.length+' 个连通 IP')},
+ copySummary:()=>copyText(reviewSummary(visible),'交接摘要已复制'),
+ copyTable:()=>copyText(exported(visible).map(row=>row.join('\t')).join('\n'),'已复制 '+visible.length+' 行，可直接粘贴到 Excel'),
+ copyPicks:()=>copyText(exported(state.chosen.map(ip=>hosts.get(ip))).map(row=>row.join('\t')).join('\n'),'已复制所选主机对比表'),
+ txt(){download(visible.map(r=>r.ip).join('\n')+'\n',`目标-${visible.length}台-${stamp}.txt`,'text/plain;charset=utf-8')},
+ csv(){const text=exported(visible).map(row=>row.map(v=>'"'+String(v).replaceAll('"','""')+'"').join(',')).join('\r\n');download('\ufeff'+text,`上线核对-${stamp}-${clock[state.idx].replaceAll(':','')}-${visible.length}台.csv`,'text/csv;charset=utf-8')},
+ close:closePanel
+};
+document.addEventListener('click',e=>{
+ const b=e.target.closest('[data-do]');if(b){actions[b.dataset.do]?.(b.dataset.v);return}
+ const row=e.target.closest('[data-ip]');if(row){state.focus=row.dataset.ip;details(state.focus);return}
+ if(e.target.classList.contains('backdrop'))closePanel();
+});
+document.addEventListener('change',async e=>{
+ const {id,value,files}=e.target;
+ if(id==='loadData'){
+  loadVersion++;$('#sameWarning').hidden=files.length!==2;$('#sameSession').checked=false;$('#importError').textContent='';
+ }
+ if(id==='sameSession'){loadVersion++;$('#importError').textContent=''}
+ if(id==='filter')setFilter(value);
+ if(id==='groupSelect')setGroup(value);
+ if(id==='time')updateTime(value);
+ if(id==='file'&&files.length){
+  const request=++loadVersion,f=files[0];
+  if(f.size>1024*1024){toast('清单超过 1 MiB，请拆分后再导入');return}
+  try{const txt=await f.text();if(request===loadVersion&&modal==='paste'){$('#pasteText').value=txt;updateMatch()}}catch{if(request===loadVersion)toast('读取失败，请直接粘贴 IP')}
+ }
+});
+function applySearch(el){
+ const val=el.value,caret=el.selectionStart,scroll=window.scrollY;
+ state.query=val;state.page=0;render();
+ const q=$('#search');q.focus({preventScroll:true});q.setSelectionRange(caret,caret);window.scrollTo(0,scroll);
+}
+document.addEventListener('input',e=>{
+ if(e.isComposing)return;
+ if(e.target.id==='pasteText'){loadVersion++;updateMatch()}
+ if(e.target.id==='search')applySearch(e.target);
+});
+document.addEventListener('compositionend',e=>{if(e.target.id==='search')applySearch(e.target)});
+document.addEventListener('paste',e=>{
+ const t=e.clipboardData?.getData('text/plain');
+ if(modal||!t)return;
+ if(e.target.id==='search'&&!/[\s,，;；]/.test(t.trim()))return;
+ e.preventDefault();pastePanel(t);
+});
+document.addEventListener('keydown',e=>{
+ if(e.isComposing)return;
+ if(e.key==='Escape'){if(modal)closePanel();else if(state.query){state.query='';refresh()}else if(state.subset){state.subset=null;refresh()}return}
+ if(modal){
+  if(e.key==='Tab'){
+   const fields=[...document.querySelectorAll('#portal button:not(:disabled),#portal input,#portal textarea')].filter(el=>el.offsetWidth>0);
+   if(e.shiftKey&&document.activeElement===fields[0]){e.preventDefault();fields.at(-1)?.focus()}
+   else if(!e.shiftKey&&document.activeElement===fields.at(-1)){e.preventDefault();fields[0]?.focus()}
+  }
+  if(e.key==='Enter'&&e.target.id==='groupName')groupSubmit();
+  if(e.key==='Enter'&&e.target.id==='pasteText'&&(e.ctrlKey||e.metaKey))actions.applyPaste();
+  return;
+ }
+ if(e.altKey&&['Digit1','Digit2','Digit3'].includes(e.code)){e.preventDefault();switchMode(modes[+e.code.at(-1)-1][0]);return}
+ if(e.target.matches('input,textarea,select'))return;
+ if(!e.ctrlKey&&!e.metaKey&&!e.altKey){
+  if(e.key==='/'){e.preventDefault();$('#search').focus()}
+  if(e.key.toLowerCase()==='f')actions.gate('up');
+ }
+});
+function position(e){
+ const rect=e.target.getBoundingClientRect();
+ return {x:e.clientX-rect.left,y:e.clientY-rect.top};
+}
+function nearest(e){
+ const {x,y}=position(e);
+ if(e.target.id==='plot'&&plotData){
+  const {left,right,rows}=plotData;
+  return rows[Math.max(0,Math.min(rows.length-1,Math.round((x-left)/(right-left)*(rows.length-1))))];
+ }
+ let closest=null,best=Infinity;
+ for(const p of pointList){
+  const d=Math.hypot(x-p.x,y-p.y);
+  if(d<=p.hit&&d<best){best=d;closest=p.r}
+ }
+ return closest;
+}
+function tip(e,r){
+ const tip=$('#tip');
+ tip.innerHTML=`<div class="space"><strong class="mono">${r.ip}</strong><span style="color:#8eeac2">${r.status[state.idx]}</span></div>
+ ${epochs.map(i=>`<div class="space"><span class="muted">${clock[i]}</span><b>${value(r,state.mode==='B'?2:state.metric,i)}</b></div>`).join('')}
+ <div class="space"><span class="muted">区间丢包</span>${delta[r.i].sent?delta[r.i].lost+' 包':'—'}</div>`;
+ tip.hidden=false;tip.style.left=Math.max(6,Math.min(innerWidth-tip.offsetWidth-10,e.clientX+15))+'px';
+ tip.style.top=Math.max(6,Math.min(innerHeight-tip.offsetHeight-10,e.clientY+15))+'px';
+}
+document.addEventListener('pointermove',e=>{
+ if(!e.target.matches('canvas')||(!visible.length&&e.target.id!=='matrix')||modal){if(hoverIp){hideTip();requestDraw()}return}
+ if(rubber){const {x,y}=position(e);rubber.bx=x;rubber.by=y;requestDraw();return}
+ const r=nearest(e);
+ if(!r){if(hoverIp){hideTip();requestDraw()}return}
+ if(r.ip!==hoverIp){hoverIp=r.ip;requestDraw()}
+ tip(e,r);
+});
+document.addEventListener('pointerdown',e=>{
+ if(e.target.id==='space'&&visible.length){const p=position(e);rubber={...p,bx:p.x,by:p.y};e.target.setPointerCapture(e.pointerId);hideTip()}
+});
+document.addEventListener('pointercancel',()=>{rubber=null;hideTip();requestDraw()});
+document.addEventListener('pointerup',e=>{
+ if(!e.target.matches('canvas')||(!visible.length&&e.target.id!=='matrix'))return;
+ const r=nearest(e);hideTip();
+ if(e.target.id==='space'&&rubber){
+  const box=rubber;rubber=null;const{x,y}=position(e);
+  if(Math.hypot(x-box.x,y-box.y)>7){
+   const ips=pointList.filter(p=>p.x>=Math.min(box.x,x)&&p.x<=Math.max(box.x,x)&&p.y>=Math.min(box.y,y)&&p.y<=Math.max(box.y,y)).map(p=>p.r.ip);
+   if(ips.length){state.subset={ips,name:`星图选区 · ${ips.length} 台`};refresh()}
+   else{requestDraw();toast('选区没有目标，请框住发光的圆点')}
+   return;
+  }
+  const label=ringLabels.find(({rect:[a,b,w,h]})=>x>=a&&x<=a+w&&y>=b&&y<=b+h);
+  if(label){setGroup('n'+scopes.indexOf(label.g));return}
+  if(r){state.focus=r.ip;if(e.shiftKey)pick(r.ip);else render();if(innerWidth<=735)details(r.ip)}
+  else requestDraw();
+ }else if(r){state.focus=r.ip;details(r.ip)}
+});
+window.addEventListener('resize',requestDraw);
+window.addEventListener('scroll',()=>{if(hoverIp){hideTip();requestDraw()}},{passive:true});
+installData(source);updateIcon();render();
+</script>
+</body>
+<!-- Lucide icon license
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+—-
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+-->
+</html>
