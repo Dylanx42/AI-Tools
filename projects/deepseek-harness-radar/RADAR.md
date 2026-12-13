@@ -21,7 +21,7 @@
 | Anchored Standard / 动态 Tool Schema | 历史 Harness/Agent Scaffold 研究基线；不默认视为生产能力增强插件，trajectory fingerprint 不等于 Ability | 实验性研究 | 官方 0.3.0 RC 已提供按来源观察指令、有效 Prompt 与工具变化；机制重叠并非性能证明 | 同模型同 Harness Standard/Minimal/Anchored paired A/B、硬指标；历史 98/99/99 与 generic preset 分开，模型 cohort 分开 |
 | dsh-routing-suite | 任务分类 → persona/reasoning 路由 → 近距离 Context 注入；官方已提供“动态修改 system prompt 且不破坏 KV Cache”的模型能力面 | 实验性 | `0.1.5-rc.1` 正式收录 opt-in dynamic system-prompt update without KV-cache invalidation | 支持模型范围；cache hit / trajectory / persona A/B；routing-suite 是否复用官方 capability |
 | dsh-mcp-lazy | 按需暴露工具仍有研究价值；官方 0.3.0 RC 已提供 MCP 按需加载，第三方差异化待验证 | 历史可尝鲜 / 当前兼容未审 | 0.3.0-rc.1 官方连接器与 MCP lazy loading | 激活准确率、Schema 成本、required/optional fault isolation、官方机制替代范围 |
-| dsh-context | 多 Agent Context/拓扑观察仍有价值，需重新核验 SessionData 与 Agent API 重构兼容性 | 历史可尝鲜 / 当前兼容未审 | 官方 0.3.0 将 projection runtime 状态迁至 SessionData，旧三代日志兼容不代表新 API 兼容 | exact-pairing、有效 prompt/tool 投影、durable event、cold resume |
+| dsh-context | 多 Agent Context/拓扑观察；0.94.1 已针对 0.3.0-rc.1 重构冷会话折叠及文件能力探测，非仅版本声明 | 作者声明支持当前 RC / 独立回归待验 | 2026-12-12 v0.94.1：e5ee6fde、341c358a；worker/inline fold、projection cache、desktopFiles Remote | 冷会话投影与官方 trajectory 一致性、缓存失效、跨版本 RPC、真实任务回归 |
 | Minimal Harness / byte-stable prompt | 少工具、稳定前缀、压缩输出降低 Harness 干扰 | 实验性 | 官方 0.1.5 将动态 system prompt + KV-cache 保持推进到 RC | 可复现 benchmark；极简 prompt 与动态 prompt 能否同时保持 cache 与身份/约束稳定 |
 
 ## 🔥 P0｜Agent / Runtime
