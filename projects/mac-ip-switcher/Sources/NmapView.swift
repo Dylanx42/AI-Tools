@@ -37,24 +37,18 @@ struct NmapView: View {
         var tint: Color {
             switch self {
             case .all: WorkbenchPalette.accent
-            case .open: .green
-            case .closed: .red
-            case .uncertain: .orange
+            case .open: WorkbenchPalette.healthy
+            case .closed: WorkbenchPalette.muted
+            case .uncertain: WorkbenchPalette.warning
             }
         }
-    }
-
-    private enum Column {
-        static let port: CGFloat = 84
-        static let status: CGFloat = 108
-        static let reason: CGFloat = 112
-        static let spacing: CGFloat = 12
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
                 DiagnosticPageTitle(tab: .nmap)
+                runStatus.pill
                 Spacer(minLength: 4)
                 settings
                 transferMenu(primaryTransferTarget)
@@ -73,22 +67,24 @@ struct NmapView: View {
                         .disabled(store.isScanning)
                 }
                 DiagnosisAction(title: "开始检测", running: store.isScanning, target: store.targetInput,
-                                start: startScan, stop: { store.stopScan() })
+                                start: startScan, stop: stopScan)
                     .disabled(store.pendingConfirmationWarning != nil && !store.isScanning)
             }
             HStack(spacing: 10) {
-                Picker("端口模板", selection: Binding(get: { store.selectedPreset }, set: { store.applyPreset($0) })) {
-                    ForEach(NmapPreset.allCases, id: \.self) { preset in
-                        Text(preset == .hostDiscoveryOnly ? "仅发现主机" : preset.rawValue).tag(preset)
+                DiagnosisMenu(title: store.selectedPreset == .hostDiscoveryOnly ? "仅发现主机" : store.selectedPreset.rawValue) {
+                    Picker("端口模板", selection: Binding(get: { store.selectedPreset }, set: { store.applyPreset($0) })) {
+                        ForEach(NmapPreset.allCases, id: \.self) { preset in
+                            Text(preset == .hostDiscoveryOnly ? "仅发现主机" : preset.rawValue).tag(preset)
+                        }
                     }
+                    .pickerStyle(.inline)
                 }
-                .fixedSize()
+                .accessibilityLabel("端口模板")
+                .accessibilityValue(store.selectedPreset.rawValue)
                 .disabled(store.isScanning)
                 Spacer(minLength: 4)
-                if store.isScanning {
-                    ProgressView().controlSize(.small)
-                    Text(store.result == nil ? "正在检测…" : "正在检测，下方为上次结果")
-                        .font(DiagnosticTypography.detail)
+                if store.isScanning, store.result != nil {
+                    Text("下方为上次结果").font(DiagnosticTypography.detail)
                 }
             }
             .foregroundStyle(WorkbenchPalette.muted)
@@ -103,10 +99,26 @@ struct NmapView: View {
         .onAppear { if !store.isScanning { store.refreshBinaryAvailability() } }
     }
 
+    private var runStatus: DiagnosisRunStatus {
+        if store.isScanning { return .running }
+        if store.pendingConfirmationWarning != nil { return .confirming }
+        if ui.stopped { return .stopped }
+        if let message = store.errorMessage {
+            return message == "扫描已取消。" ? .cancelled : .failed
+        }
+        return store.result == nil ? .idle : .completed
+    }
+
     private func startScan() {
         guard !store.isScanning, store.pendingConfirmationWarning == nil,
               !store.targetInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        ui.stopped = false
         store.startScan()
+    }
+
+    private func stopScan() {
+        store.stopScan()
+        ui.stopped = true
     }
 
     private var ports: Binding<String> {
@@ -145,7 +157,7 @@ struct NmapView: View {
         HStack(spacing: 10) {
             Image(systemName: "exclamationmark.shield.fill")
                 .font(DiagnosticTypography.section)
-                .foregroundStyle(.orange)
+                .foregroundStyle(WorkbenchPalette.warning)
                 .accessibilityHidden(true)
             Text(warning)
                 .font(DiagnosticTypography.body)
@@ -154,24 +166,18 @@ struct NmapView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 6) {
                 Button("取消") { store.cancelPendingConfirmation() }
-                    .buttonStyle(.bordered)
+                .buttonStyle(DiagnosisControlStyle())
                 Button("确认继续扫描") {
                     guard !store.isScanning, store.pendingConfirmationWarning != nil else { return }
                     store.startScan(confirmedLargeScope: true)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
+                .buttonStyle(DiagnosisControlStyle(prominent: true))
             }
             .controlSize(.small)
             .fixedSize()
         }
-        .padding(10)
-        .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
-        .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(.orange.opacity(0.4))
-                .allowsHitTesting(false)
-        }
+        .padding(12)
+        .diagnosisPanel(fill: WorkbenchPalette.warning.opacity(0.10))
     }
 
     // MARK: - Results
@@ -206,86 +212,104 @@ struct NmapView: View {
     }
 
     private func summaryStrip(for scan: NmapScanResult, ports: [NmapPortEntry]) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 8) {
-                Text("\(scan.hosts.count) 台主机").font(DiagnosticTypography.section)
+        let open = ports.lazy.filter { $0.state == .open }.count
+        let closed = ports.lazy.filter { $0.state == .closed }.count
+        let counts: [PortResultFilter: Int] = [
+            .all: ports.count, .open: open, .closed: closed, .uncertain: ports.count - open - closed
+        ]
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 10) {
+                Text("\(scan.hosts.count) 台主机")
+                    .font(DiagnosticTypography.section)
+                    .fixedSize()
                 if !ports.isEmpty {
-                    ForEach(PortResultFilter.allCases, id: \.self) { option in
-                        let count = ports.reduce(into: 0) { if option.matches($1) { $0 += 1 } }
-                        Button { filterState.value = option } label: {
-                            DiagnosticPill(text: "\(option.rawValue) \(count)", tint: option.tint, showDot: true)
-                                .overlay {
-                                    Capsule().strokeBorder(option.tint.opacity(resultFilter == option ? 0.65 : 0))
-                                }
+                    HStack(spacing: 5) {
+                        ForEach(PortResultFilter.allCases, id: \.self) { option in
+                            filterChip(option, count: counts[option, default: 0])
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityAddTraits(resultFilter == option ? .isSelected : [])
-                        .help(option == .uncertain ? "包含无应答、过滤或扫描无法确定的状态；不等于已判定拦截" : "筛选后仅改变界面，导出仍包含全部结果")
                     }
+                    .fixedSize()
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("端口状态筛选")
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: 2)
+                Text(verbatim: scan.engineLabel)
+                    .font(DiagnosticTypography.monoDetail)
+                    .lineLimit(1).truncationMode(.middle).help(scan.engineLabel)
                 if let elapsed = scan.elapsedSeconds {
                     Text(String(format: "%.2f s", elapsed))
                         .font(DiagnosticTypography.detail)
-                        .foregroundStyle(WorkbenchPalette.muted)
+                        .fixedSize()
                 }
             }
+            .foregroundStyle(WorkbenchPalette.muted)
             .monospacedDigit()
-            Text("引擎 \(Text(scan.engineLabel).font(DiagnosticTypography.monoDetail)) · \(scan.summary)")
-                .font(DiagnosticTypography.detail)
-                .monospacedDigit()
-                .foregroundStyle(WorkbenchPalette.muted)
-                .textSelection(.enabled)
+            if !scan.summary.isEmpty {
+                Text(verbatim: scan.summary)
+                    .font(DiagnosticTypography.detail)
+                    .foregroundStyle(WorkbenchPalette.muted)
+                    .lineLimit(2).help(scan.summary)
+                    .textSelection(.enabled)
+            }
         }
         .padding(12)
-        .background(WorkbenchPalette.selectionTint.opacity(0.5), in: RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .diagnosisPanel()
+    }
+
+    private func filterChip(_ option: PortResultFilter, count: Int) -> some View {
+        let selected = resultFilter == option
+        return Button { filterState.value = option } label: {
+            Text("\(option.rawValue) \(count)")
+                .font(DiagnosticTypography.detail.weight(.medium))
+                .foregroundStyle(selected ? option.tint : WorkbenchPalette.ink)
+                .padding(.horizontal, 9)
+                .frame(height: 25)
+                .background(selected ? option.tint.opacity(0.12) : WorkbenchPalette.canvas, in: Capsule())
+                .overlay {
+                    Capsule().strokeBorder(selected ? option.tint.opacity(0.55) : WorkbenchPalette.line)
+                        .allowsHitTesting(false)
+                }
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .help(option == .uncertain ? "包含无应答、过滤或扫描无法确定的状态；不等于已判定拦截" :
+                "筛选后仅改变界面，导出仍包含全部结果")
     }
 
     private func hostResultCard(_ host: NmapHostResult, ports: [NmapPortEntry]) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(host.address).font(DiagnosticTypography.mono.weight(.semibold))
+                Text(host.address)
+                    .font(DiagnosticTypography.mono.weight(.semibold))
+                    .fixedSize().textSelection(.enabled)
+                if let name = host.hostname, !name.isEmpty, name != host.address {
+                    Text(name).font(DiagnosticTypography.monoDetail)
+                        .foregroundStyle(WorkbenchPalette.muted)
+                        .lineLimit(1).truncationMode(.middle).help(name)
                         .textSelection(.enabled)
-                    if let name = host.hostname, !name.isEmpty, name != host.address {
-                        Text(name).font(DiagnosticTypography.monoDetail)
-                            .foregroundStyle(WorkbenchPalette.muted)
-                            .lineLimit(1).truncationMode(.middle).help(name)
-                    }
                 }
-                Spacer(minLength: 4)
                 DiagnosticPill(text: hostStatusLabel(host.status),
-                               tint: host.status == "up" ? .green : WorkbenchPalette.muted, showDot: true)
-                    .fixedSize()
-                    .help(host.status)
+                               tint: host.status == "up" ? WorkbenchPalette.healthy : WorkbenchPalette.muted)
+                    .fixedSize().help(host.status)
+                Spacer(minLength: 0)
                 if !host.statusReason.isEmpty {
                     Text(host.statusReason).font(DiagnosticTypography.monoDetail)
                         .foregroundStyle(WorkbenchPalette.muted)
                         .lineLimit(1).help(host.statusReason)
+                        .textSelection(.enabled)
                 }
                 transferMenu(host.address)
             }
             if ports.isEmpty {
                 Text("无端口记录").font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
             } else {
-                Divider()
-                HStack(spacing: Column.spacing) {
-                    Text("端口").frame(width: Column.port, alignment: .leading)
-                    Text("状态").frame(width: Column.status, alignment: .leading)
-                    Text("服务 / 版本").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("判定依据").frame(width: Column.reason, alignment: .trailing)
-                }
-                .font(DiagnosticTypography.label)
-                .foregroundStyle(WorkbenchPalette.muted)
-                LazyVStack(spacing: 0) {
-                    ForEach(ports) { port in
-                        portRow(port)
-                        if port.id != ports.last?.id { Divider() }
-                    }
-                }
+                DiagnosticPortTable(ports: ports)
             }
         }
         .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .diagnosisPanel()
     }
 
@@ -298,37 +322,14 @@ struct NmapView: View {
         }
     }
 
-    private func portRow(_ port: NmapPortEntry) -> some View {
-        let service = [port.serviceName, port.product, port.version].filter { !$0.isEmpty }.joined(separator: " ")
-        return HStack(alignment: .firstTextBaseline, spacing: Column.spacing) {
-            Text(verbatim: "\(port.port)/\(port.protocolName)")
-                .font(DiagnosticTypography.mono.weight(.semibold))
-                .frame(width: Column.port, alignment: .leading)
-            DiagnosticPortStatus(state: port.state)
-                .frame(width: Column.status, alignment: .leading)
-            Text(service.isEmpty ? "—" : service)
-                .monospacedDigit()
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Text(port.reason.isEmpty ? "—" : port.reason)
-                .font(DiagnosticTypography.monoDetail)
-                .foregroundStyle(WorkbenchPalette.muted)
-                .multilineTextAlignment(.trailing)
-                .frame(width: Column.reason, alignment: .trailing)
-        }
-        .textSelection(.enabled)
-        .padding(.vertical, 7)
-    }
-
     private func transferMenu(_ target: String?) -> some View {
-        Menu("发送到") {
+        DiagnosisMenu(title: "发送到") {
             if let target {
                 Button(WorkbenchTab.pingTop.title) { onSendToPingTop(target) }
                 Button(WorkbenchTab.mtr.title) { onSendToMTR(target) }
                 Button(WorkbenchTab.joint.title) { onSendToJoint(target) }
             }
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
         .disabled(target == nil)
         .help(target ?? "请先输入目标")
     }
@@ -342,28 +343,100 @@ struct NmapView: View {
     }
 }
 
+// Header and rows use the same column proportions without measuring each row with GeometryReader.
+struct DiagnosisEvidenceColumns: Layout {
+    let fractions: [CGFloat]
+    private let spacing: CGFloat = 12
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.replacingUnspecifiedDimensions(by: CGSize(width: 520, height: 0)).width
+        let gaps = spacing * CGFloat(max(0, subviews.count - 1))
+        let available = max(0, width - gaps)
+        let height = zip(fractions, subviews).map { fraction, subview in
+            subview.sizeThatFits(ProposedViewSize(width: available * fraction, height: proposal.height)).height
+        }.max() ?? 0
+        return CGSize(width: width, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let available = max(0, bounds.width - spacing * CGFloat(max(0, subviews.count - 1)))
+        var x = bounds.minX
+        for (fraction, subview) in zip(fractions, subviews) {
+            let width = available * fraction
+            subview.place(at: CGPoint(x: x, y: bounds.midY), anchor: .leading,
+                          proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
+        }
+    }
+}
+
+struct DiagnosticPortTable: View {
+    let ports: [NmapPortEntry]
+    // 综合诊断并排显示时，端口列仍需完整容纳 65535/tcp。
+    private let fractions: [CGFloat] = [0.19, 0.16, 0.41, 0.24]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            DiagnosisEvidenceColumns(fractions: fractions) {
+                Text("端口")
+                Text("状态")
+                Text("服务 / 版本")
+                Text("判定依据")
+            }
+            .diagnosisTableHeader()
+            LazyVStack(spacing: 0) {
+                ForEach(ports) { port in
+                    portRow(port)
+                }
+            }
+        }
+    }
+
+    private func portRow(_ port: NmapPortEntry) -> some View {
+        let service = [port.serviceName, port.product, port.version].filter { !$0.isEmpty }.joined(separator: " ")
+        return DiagnosisEvidenceColumns(fractions: fractions) {
+            Text(verbatim: "\(port.port)/\(port.protocolName)")
+                .font(DiagnosticTypography.mono.weight(.semibold))
+                .lineLimit(1)
+            DiagnosticPortStatus(state: port.state)
+            Text(verbatim: service.isEmpty ? "—" : service)
+                .lineLimit(2)
+                .help(service)
+            Text(verbatim: port.reason.isEmpty ? "—" : port.reason)
+                .font(DiagnosticTypography.monoDetail)
+                .foregroundStyle(WorkbenchPalette.muted)
+                .lineLimit(2)
+                .help(port.reason)
+        }
+        .textSelection(.enabled)
+        .diagnosisTableRow(separator: port.id != ports.last?.id)
+    }
+}
+
 struct DiagnosticPortStatus: View {
     let state: NmapPortEntry.PortState
 
     var body: some View {
         let (detail, color) = presentation
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 6, height: 6).accessibilityHidden(true)
-            Text(state.badgeText)
-        }
-        .fixedSize()
-        .help(detail)
-        .accessibilityLabel(detail)
+        Text(state.badgeText)
+            .font(DiagnosticTypography.detail.weight(.medium))
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(color.opacity(0.10), in: Capsule())
+            .help(detail)
+            .accessibilityLabel(detail)
     }
 
     private var presentation: (String, Color) {
         switch state {
-        case .open: return ("open · 监听中", .green)
+        case .open: return ("open · 监听中", WorkbenchPalette.healthy)
         case .closed: return ("closed · 可达未监听（RST）", WorkbenchPalette.muted)
-        case .filtered: return ("filtered · 防火墙或 ACL 过滤，也可能回程不可达", .orange)
-        case .openFiltered: return ("open|filtered · 开放或被过滤", .orange)
-        case .closedFiltered: return ("closed|filtered · 关闭或被过滤", .orange)
-        case .unfiltered: return ("unfiltered · 未过滤", .blue)
+        case .filtered: return ("filtered · 防火墙或 ACL 过滤，也可能回程不可达", WorkbenchPalette.warning)
+        case .openFiltered: return ("open|filtered · 开放或被过滤", WorkbenchPalette.warning)
+        case .closedFiltered: return ("closed|filtered · 关闭或被过滤", WorkbenchPalette.warning)
+        case .unfiltered: return ("unfiltered · 未过滤", WorkbenchPalette.accent)
         case .unknown: return ("unknown · 未知", WorkbenchPalette.muted)
         }
     }

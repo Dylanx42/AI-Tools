@@ -2,7 +2,7 @@ import SwiftUI
 
 enum DiagnosticTypography {
     static let bodySize: CGFloat = 13
-    static let title = Font.system(size: 22, weight: .medium, design: .serif)
+    static let title = Font.system(size: 20, weight: .bold)
     static let section = Font.system(size: 14, weight: .semibold)
     static let body = Font.system(size: bodySize)
     static let label = Font.system(size: bodySize, weight: .medium)
@@ -24,31 +24,17 @@ struct DiagnosticPageTitle: View {
 }
 
 struct DiagnosticPrimaryButtonStyle: ButtonStyle {
-    var neutral = false
-    var height: CGFloat = 30
     @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.workbenchTheme) private var theme
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func makeBody(configuration: Configuration) -> some View {
-        let background = (neutral ? ThemeColorRole.text : .accent).swiftUI(for: theme)
-        let foreground = (neutral ? ThemeColorRole.paper : .onAccent).swiftUI(for: theme)
-        let glass = isEnabled && WorkbenchGlass.isEnabled(theme: theme, reduceTransparency: reduceTransparency)
-        return configuration.label
+        configuration.label
             .font(DiagnosticTypography.body.weight(.semibold))
-            .foregroundStyle(glass ? ThemeColorRole.text.swiftUI(for: theme)
-                             : isEnabled ? foreground : ThemeColorRole.secondary.swiftUI(for: theme))
+            .foregroundStyle(ThemeColorRole.onAccent.swiftUI)
             .padding(.horizontal, 12)
-            .frame(minHeight: height)
-            .background {
-                if !glass {
-                    RoundedRectangle(cornerRadius: 7)
-                        .fill(isEnabled ? background : ThemeColorRole.border.swiftUI(for: theme).opacity(0.45))
-                }
-            }
-            .contentShape(Capsule())
-            .workbenchGlassControl(enabled: glass, tint: ThemeColorRole.accent.swiftUI(for: theme).opacity(0.25))
-            .opacity(!glass && configuration.isPressed ? 0.84 : 1)
+            .frame(height: 32)
+            .background(WorkbenchPalette.accent, in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(RoundedRectangle(cornerRadius: 8))
+            .opacity(!isEnabled ? 0.5 : configuration.isPressed ? 0.8 : 1)
             .fixedSize()
     }
 }
@@ -66,8 +52,8 @@ struct DiagnosticLossText: View {
 
     private var tint: Color {
         guard let percent else { return WorkbenchPalette.muted }
-        if percent >= 10 { return .red }
-        if percent > 0 { return .orange }
+        if percent >= 10 { return WorkbenchPalette.failure }
+        if percent > 0 { return WorkbenchPalette.warning }
         return WorkbenchPalette.ink
     }
 }

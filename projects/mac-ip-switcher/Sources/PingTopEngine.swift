@@ -210,10 +210,37 @@ enum PingSortColumn: String, CaseIterable, Sendable {
     case stdDev = "抖动"
 }
 
-enum PingPresentation: String, CaseIterable {
-    case list = "列表"
-    case matrix = "矩阵"
-    case orbit = "星图"
+enum PingOverviewMetric: String, CaseIterable {
+    case latest = "最近"
+    case average = "平均"
+    case loss = "丢包率"
+
+    func value(_ stats: RollingPingStats, previous: Bool = false) -> Double? {
+        let sent = stats.sent - (previous ? 1 : 0)
+        guard sent > 0 else { return nil }
+        let received = stats.received - (previous && stats.lastMs != nil ? 1 : 0)
+        switch self {
+        case .latest:
+            return previous ? stats.samples.dropLast().last?.rttMs : stats.lastMs
+        case .average:
+            guard let average = stats.avgMs, received > 0 else { return nil }
+            return previous ? max(0, (average * Double(stats.received) - (stats.lastMs ?? 0)) / Double(received)) : average
+        case .loss:
+            return Double(sent - received) * 100 / Double(sent)
+        }
+    }
+}
+
+enum PingScopeSource: Equatable {
+    case checked
+    case group(UUID)
+    case subnet(String)
+    case checklist
+}
+
+struct PingSubnet: Identifiable {
+    let id: String
+    let members: Set<UUID>
 }
 
 enum PingResultFilter: String, CaseIterable, Sendable {
@@ -248,6 +275,114 @@ enum HistoryWindowOption: Int, CaseIterable, Sendable {
     var label: String { "\(rawValue) 点" }
 }
 
+enum PingChartMode: String, CaseIterable {
+    case trend, distribution, comparison
+}
+
+struct PingLatencyQuantiles {
+    let p50: Double?
+    let p95: Double?
+    let p99: Double?
+
+    init(_ values: [Double]) {
+        let sorted = values.sorted()
+        func percentile(_ fraction: Double) -> Double? {
+            guard !sorted.isEmpty else { return nil }
+            let position = fraction * Double(sorted.count - 1)
+            let low = Int(position)
+            let high = min(low + 1, sorted.count - 1)
+            return sorted[low] + (sorted[high] - sorted[low]) * (position - Double(low))
+        }
+        p50 = percentile(0.50)
+        p95 = percentile(0.95)
+        p99 = percentile(0.99)
+    }
+}
+
+enum PingLatencyBucket: String, CaseIterable {
+    case under10 = "<10 ms"
+    case under30 = "10–30 ms"
+    case through80 = "30–80 ms"
+    case over80 = ">80 ms"
+    case timeout = "无响应"
+    case unmeasured = "无采样"
+
+    init(stats: RollingPingStats) {
+        switch stats.lastMs {
+        case let value? where value < 10: self = .under10
+        case let value? where value < 30: self = .under30
+        case let value? where value <= 80: self = .through80
+        case .some: self = .over80
+        case .none: self = stats.sent > 0 ? .timeout : .unmeasured
+        }
+    }
+}
+
+struct PingSubnetHealth: Identifiable {
+    let subnet: PingSubnet
+    let alive: Int
+    let abnormal: Int
+    let mean: Double?
+    let p95: Double?
+
+    var id: String { subnet.id }
+    var total: Int { subnet.members.count }
+}
+
+struct PingChartDistribution {
+    let quantiles: PingLatencyQuantiles
+    let counts: [PingLatencyBucket: Int]
+    let subnets: [PingSubnetHealth]
+
+    init(items: [HostMonitorItem]) {
+        struct SubnetStats {
+            var members: Set<UUID> = []
+            var alive = 0
+            var abnormal = 0
+            var latencies: [Double] = []
+        }
+        var allLatencies: [Double] = []
+        var counts: [PingLatencyBucket: Int] = [:]
+        var subnetStats: [String: SubnetStats] = [:]
+        for item in items {
+            counts[PingLatencyBucket(stats: item.stats), default: 0] += 1
+            if let rtt = item.stats.lastMs { allLatencies.append(rtt) }
+            guard let subnet = item.subnetID else { continue }
+            subnetStats[subnet, default: SubnetStats()].members.insert(item.id)
+            if item.state == .alive { subnetStats[subnet, default: SubnetStats()].alive += 1 }
+            if item.state.isAbnormal { subnetStats[subnet, default: SubnetStats()].abnormal += 1 }
+            if let rtt = item.stats.lastMs { subnetStats[subnet, default: SubnetStats()].latencies.append(rtt) }
+        }
+        quantiles = PingLatencyQuantiles(allLatencies)
+        self.counts = counts
+        subnets = subnetStats.map { id, stats in
+            let mean = stats.latencies.isEmpty ? nil : stats.latencies.reduce(0, +) / Double(stats.latencies.count)
+            return PingSubnetHealth(subnet: PingSubnet(id: id, members: stats.members), alive: stats.alive,
+                                    abnormal: stats.abnormal, mean: mean, p95: PingLatencyQuantiles(stats.latencies).p95)
+        }.sorted { $0.id.compare($1.id, options: .numeric) == .orderedAscending }
+    }
+}
+
+private extension HostMonitorItem {
+    var subnetID: String? {
+        guard let address = resolvedIP, let dot = address.lastIndex(of: ".") else { return nil }
+        return String(address[...dot]) + "0/24"
+    }
+}
+
+// 普通启动只读组信息。正式版和 Beta 可显式指定组，独立试用版始终从空列表开始。
+@MainActor
+func preparePingTopLaunch(store: PingTopStore, localTrial: Bool, arguments: [String]) -> WorkbenchTab {
+    do {
+        if !localTrial, arguments.count == 3, arguments[1] == "--ping-group" {
+            try store.openSavedGroup(named: arguments[2])
+        } else {
+            try store.refreshTargetGroups()
+        }
+    } catch { store.statusMessage = error.localizedDescription }
+    return .pingTop
+}
+
 @MainActor
 final class PingTopStore: ObservableObject {
     static let maxPacketsPerSecond = 100
@@ -276,21 +411,30 @@ final class PingTopStore: ObservableObject {
         }
     }
     @Published var selectedInterface: String? = nil
+    @Published var showChart = false
+    @Published private var chartModeOverride: PingChartMode?
     @Published var sortColumn: PingSortColumn = .inputOrder {
         didSet { cachedSortedItems = nil }
     }
     @Published var sortAscending: Bool = true {
         didSet { cachedSortedItems = nil }
     }
-    @Published var matrixReview: PingMatrixReview = .all {
-        didSet { cachedMatrixItems = nil }
-    }
-    @Published var presentation: PingPresentation = .list
     @Published var searchQuery: String = "" {
-        didSet { invalidateScope() }
+        didSet {
+            invalidateScope()
+            if searchQuery != oldValue { resetChartMode() }
+        }
     }
-    @Published var scopedIDs: Set<UUID>? {
-        didSet { invalidateScope() }
+    @Published private var range: (source: PingScopeSource, ids: Set<UUID>)? {
+        didSet {
+            invalidateScope()
+            if range?.source != oldValue?.source || range?.ids != oldValue?.ids { resetChartMode() }
+        }
+    }
+    var scopeSource: PingScopeSource? { range?.source }
+    var scopedIDs: Set<UUID>? {
+        get { range?.ids }
+        set { range = newValue.map { (.checklist, $0) } }
     }
     @Published var resultFilter: PingResultFilter = .all {
         didSet { cachedSortedItems = nil }
@@ -309,12 +453,24 @@ final class PingTopStore: ObservableObject {
         }
     }
 
-    private typealias PacketCounts = (sent: Int, received: Int)
+    private struct Boundary {
+        let sent: Int
+        let received: Int
+        let latest: Double?
+        let mean: Double?
+
+        init(_ stats: RollingPingStats) {
+            sent = stats.sent
+            received = stats.received
+            latest = stats.lastMs
+            mean = stats.avgMs
+        }
+    }
 
     private struct Baseline {
         let date: Date
         let uptime: UInt64
-        var counts: [UUID: PacketCounts]
+        var counts: [UUID: Boundary]
     }
 
     private struct Summary {
@@ -324,7 +480,8 @@ final class PingTopStore: ObservableObject {
         var pending = 0
         var sent = 0
         var received = 0
-        var chartItems: [HostMonitorItem] = []
+        var checked: [HostMonitorItem] = []
+        var sumRTT = 0.0
     }
 
     private struct ScopedTargets {
@@ -335,10 +492,8 @@ final class PingTopStore: ObservableObject {
 
     private var cachedSummary: Summary?
     private var cachedScope: ScopedTargets?
-    private var cachedMatrixItems: [HostMonitorItem]?
-    private var cachedSortedItems: [HostMonitorItem]? {
-        didSet { cachedMatrixItems = nil }
-    }
+    private var cachedSortedItems: [HostMonitorItem]?
+    private var cachedSubnets: [PingSubnet]?
     // Item IDs and import positions only change when targets are appended or removed.
     private(set) var membershipRevision: UInt64 = 0
     private var indexByID: [UUID: Int] = [:]
@@ -376,7 +531,8 @@ final class PingTopStore: ObservableObject {
     var unmeasuredCount: Int { summary.pending }
     var totalSent: Int { summary.sent }
     var totalReceived: Int { summary.received }
-    var chartItems: [HostMonitorItem] { summary.chartItems }
+    var checkedItems: [HostMonitorItem] { summary.checked }
+    var overallAverage: Double? { totalReceived == 0 ? nil : summary.sumRTT / Double(totalReceived) }
 
     var overallLossPercent: Double {
         let current = summary
@@ -396,9 +552,9 @@ final class PingTopStore: ObservableObject {
             }
             current.sent += item.stats.sent
             current.received += item.stats.received
-            if item.selectedForChart { current.chartItems.append(item) }
+            current.sumRTT += (item.stats.avgMs ?? 0) * Double(item.stats.received)
+            if item.selectedForChart { current.checked.append(item) }
         }
-        if current.chartItems.isEmpty { current.chartItems = Array(items.prefix(4)) }
         cachedSummary = current
         return current
     }
@@ -410,7 +566,7 @@ final class PingTopStore: ObservableObject {
     func markBaseline() {
         let (date, now) = session?.sampleBoundary() ?? (Date(), DispatchTime.now().uptimeNanoseconds)
         let counts = Dictionary(uniqueKeysWithValues: items.lazy.map {
-            ($0.id, (sent: $0.stats.sent, received: $0.stats.received))
+            ($0.id, Boundary($0.stats))
         })
         baseline = Baseline(date: date, uptime: now, counts: counts)
     }
@@ -428,11 +584,19 @@ final class PingTopStore: ObservableObject {
         return (sent - start.sent, received - start.received)
     }
 
+    func baselineValue(for item: HostMonitorItem, metric: PingOverviewMetric) -> Double? {
+        guard let point = baseline?.counts[item.id], point.sent > 0 else { return nil }
+        switch metric {
+        case .latest: return point.latest
+        case .average: return point.mean
+        case .loss: return Double(point.sent - point.received) * 100 / Double(point.sent)
+        }
+    }
+
     func resetFilters() {
         if !searchQuery.isEmpty { searchQuery = "" }
         if scopedIDs != nil { scopedIDs = nil }
         if resultFilter != .all { resultFilter = .all }
-        if matrixReview != .all { matrixReview = .all }
     }
 
     func matches(_ item: HostMonitorItem, filter: PingResultFilter) -> Bool {
@@ -461,6 +625,50 @@ final class PingTopStore: ObservableObject {
     var scopedItems: [HostMonitorItem] {
         if scopedIDs == nil && normalizedQuery.isEmpty { return items }
         return scope.items
+    }
+
+    var chartMode: PingChartMode {
+        get {
+            let items = scopedItems
+            if items.count <= 12 { return chartModeOverride == .comparison ? .comparison : .trend }
+            if let chartModeOverride { return chartModeOverride }
+            let checked = items.lazy.filter(\.selectedForChart).prefix(9).count
+            return (1...8).contains(checked) ? .trend : .distribution
+        }
+        set { chartModeOverride = newValue }
+    }
+
+    private func resetChartMode() {
+        if chartModeOverride != nil { chartModeOverride = nil }
+    }
+
+    var chartItems: [HostMonitorItem] {
+        let items = scopedItems
+        let checked = Array(items.lazy.filter(\.selectedForChart).prefix(8))
+        if !checked.isEmpty { return checked }
+        if items.count <= 12 {
+            return Array(items.lazy.filter { !$0.stats.samples.isEmpty }.prefix(8))
+        }
+
+        // Keep only the five best candidates while scanning the scope in import order.
+        typealias Rank = (abnormal: Bool, loss: Double, latency: Double)
+        var ranked: [(item: HostMonitorItem, rank: Rank)] = []
+        for item in items where !item.stats.samples.isEmpty {
+            let recent = item.stats.samples.suffix(10)
+            let recentLoss = Double(recent.filter { $0.rttMs == nil }.count) * 100 / Double(recent.count)
+            let rank: Rank = (item.state.isAbnormal, max(item.stats.lossPercent, recentLoss),
+                              item.stats.lastMs ?? item.stats.avgMs ?? 0)
+            let index = ranked.firstIndex { other in
+                if rank.abnormal != other.rank.abnormal { return rank.abnormal }
+                if rank.loss != other.rank.loss { return rank.loss > other.rank.loss }
+                return rank.latency > other.rank.latency
+            } ?? ranked.endIndex
+            if index < 5 {
+                ranked.insert((item, rank), at: index)
+                if ranked.count > 5 { ranked.removeLast() }
+            }
+        }
+        return ranked.map(\.item)
     }
 
     var filterCounts: [PingResultFilter: Int] { scope.counts }
@@ -506,15 +714,6 @@ final class PingTopStore: ObservableObject {
     }
 
     var filteredAndSortedItems: [HostMonitorItem] {
-        guard matrixReview != .all else { return matrixSourceItems }
-        if let cachedMatrixItems { return cachedMatrixItems }
-        let matches = matrixSourceItems.filter(matrixReview.matches)
-        cachedMatrixItems = matches
-        return matches
-    }
-
-    // Keep all threshold buttons relative to the same list, regardless of the active threshold.
-    var matrixSourceItems: [HostMonitorItem] {
         if let cachedSortedItems { return cachedSortedItems }
         let sorted = makeSortedItems()
         cachedSortedItems = sorted
@@ -626,7 +825,49 @@ final class PingTopStore: ObservableObject {
 
     var targetGroupLoadError: PingTopTargetGroupError? {
         // The monitor loop picks up newly appended targets on its next tick.
-        isRunning && !isPausedAll ? .activeMonitor : nil
+        hasActiveProbes ? .activeMonitor : nil
+    }
+
+    var hasActiveProbes: Bool { (isRunning && !isPausedAll) || isScanningCIDR }
+
+    var subnets: [PingSubnet] {
+        if let cachedSubnets { return cachedSubnets }
+        var members: [String: Set<UUID>] = [:]
+        for item in items {
+            guard let subnet = item.subnetID else { continue }
+            members[subnet, default: []].insert(item.id)
+        }
+        let result = members.map { PingSubnet(id: $0.key, members: $0.value) }.sorted {
+            $0.id.compare($1.id, options: .numeric) == .orderedAscending
+        }
+        cachedSubnets = result
+        return result
+    }
+
+    func selectSubnet(_ subnet: PingSubnet) {
+        range = (.subnet(subnet.id), subnet.members)
+    }
+
+    func selectChecked() {
+        range = (.checked, Set(checkedItems.map(\.id)))
+    }
+
+    // Explicit group navigation is the only scope action that may append targets.
+    @discardableResult
+    func selectTargetGroup(_ group: PingTopTargetGroup) throws -> String? {
+        let names = Set(group.targets.map { $0.lowercased() })
+        func existingIDs() -> Set<UUID> {
+            Set(items.lazy.filter { names.contains($0.targetInput.lowercased()) }.map(\.id))
+        }
+        var ids = existingIDs()
+        if ids.count < names.count && !hasActiveProbes {
+            try loadTargetGroup(id: group.id)
+            ids = existingIDs()
+        }
+        range = (.group(group.id), ids)
+        guard ids.count < names.count else { return nil }
+        let reason = isScanningCIDR ? "停止发现后可载入整组" : hasActiveProbes ? "暂停后可载入整组" : "请检查未导入的目标"
+        return "当前仅显示列表内已有的 \(ids.count)/\(names.count) 台，\(reason)"
     }
 
     func refreshTargetGroups() throws {
@@ -699,6 +940,7 @@ final class PingTopStore: ObservableObject {
             }
             groups.remove(at: index)
         }
+        if scopeSource == .group(id) { scopedIDs = nil }
     }
 
     private static func uniqueTargetGroupName(
@@ -748,10 +990,14 @@ final class PingTopStore: ObservableObject {
 
     // Sample-only updates keep these indices and the natural host order valid.
     private func replaceTargets(_ updated: [HostMonitorItem]) {
+        let previousSmall = scopedItems.count <= 12
         membershipRevision &+= 1
+        cachedSubnets = nil
         items = updated
         indexByID = Dictionary(uniqueKeysWithValues: updated.indices.lazy.map { (updated[$0].id, $0) })
         cachedHostOrder = nil
+        if updated.isEmpty && showChart { showChart = false }
+        if updated.isEmpty || previousSmall != (scopedItems.count <= 12) { resetChartMode() }
     }
 
     private static func summarizeRejectedLine(_ text: String, maxLength: Int = 120) -> String {
@@ -774,7 +1020,6 @@ final class PingTopStore: ObservableObject {
             var rejected = parsed.rejected
             var existingKeys = Set(items.map { $0.targetInput.lowercased() })
             var additions: [HostMonitorItem] = []
-            let hasChartSelected = items.contains(where: \.selectedForChart)
             let limit = CIDRExpander.maxExpandedTargets
             let remaining = max(0, limit - items.count)
             let limitReason = "监控列表已达 \(limit) 个目标上限。"
@@ -790,11 +1035,9 @@ final class PingTopStore: ObservableObject {
                 }
                 nextTokenCounter &+= 1
                 let directIP = validIP(target) ? target : nil
-                let shouldSelect = !hasChartSelected && additions.count < 4
                 var item = HostMonitorItem(
                     targetInput: target,
                     resolvedIP: directIP,
-                    selectedForChart: shouldSelect,
                     stats: RollingPingStats(bufferCapacity: bufferCapacity),
                     token: nextTokenCounter
                 )
@@ -804,8 +1047,6 @@ final class PingTopStore: ObservableObject {
 
             if !additions.isEmpty {
                 replaceTargets(items + additions)
-                if abnormalOnly { abnormalOnly = false }
-                if !searchQuery.isEmpty { searchQuery = "" }
             }
             lastRejectedInputs = rejected.map { (Self.summarizeRejectedLine($0.line), $0.reason) }
             let addedCount = additions.count
@@ -1025,7 +1266,7 @@ final class PingTopStore: ObservableObject {
         var updated = items
         updated.remove(at: index)
         replaceTargets(updated)
-        if scopedIDs?.contains(id) == true { scopedIDs?.remove(id) }
+        if range?.ids.contains(id) == true { range?.ids.remove(id) }
         if baseline?.counts[id] != nil { baseline?.counts.removeValue(forKey: id) }
     }
 
@@ -1050,6 +1291,8 @@ final class PingTopStore: ObservableObject {
     func toggleChartSelection(id: UUID) {
         guard let index = indexByID[id] else { return }
         items[index].selectedForChart.toggle()
+        resetChartMode()
+        if scopeSource == .checked { selectChecked() }
     }
 
     func clearStats() {
@@ -1169,7 +1412,7 @@ final class PingTopStore: ObservableObject {
                 // packets in the lifetime totals only. At most one sequence per ID is current.
                 if let start = baseline?.uptime, (sentTimes[id] ?? pending.reserved) < start,
                    baseline?.counts[id] != nil {
-                    baseline?.counts[id] = (updated[index].stats.sent, updated[index].stats.received)
+                    baseline?.counts[id] = Boundary(updated[index].stats)
                 }
                 failure = nil
             case .failure(is CancellationError):
@@ -1307,6 +1550,7 @@ final class PingTopStore: ObservableObject {
         }
         if changed {
             membershipRevision &+= 1
+            cachedSubnets = nil
             items = updated
         }
     }

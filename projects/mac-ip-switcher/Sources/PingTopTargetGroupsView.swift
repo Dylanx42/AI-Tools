@@ -1,38 +1,88 @@
 import SwiftUI
 
 @MainActor
-struct PingTopTargetGroupsButton: View {
-    @ObservedObject var store: PingTopStore
-    @Binding var isPresented: Bool
-    let onLoad: () -> Void
+final class PingTargetGroupPrompt: ObservableObject, Identifiable {
+    enum Action { case rename, delete }
+
+    let action: Action
+    let group: PingTopTargetGroup
+    @Published var name: String
+    @Published var error: String?
+
+    init(_ action: Action, group: PingTopTargetGroup) {
+        self.action = action
+        self.group = group
+        self.name = group.name
+    }
+}
+
+struct PingTargetGroupActions: View {
+    let group: PingTopTargetGroup
+    @Binding var prompt: PingTargetGroupPrompt?
 
     var body: some View {
-        Button { isPresented.toggle() } label: {
-            Label("常用目标组", systemImage: "bookmark")
-        }
-        .buttonStyle(.bordered)
-        .fixedSize()
-        .help("保存、载入和管理本机常用目标组")
-        .popover(isPresented: $isPresented) {
-            PingTopTargetGroupsPanel(store: store) {
-                isPresented = false
-                onLoad()
+        Button("重命名目标组…") { prompt = PingTargetGroupPrompt(.rename, group: group) }
+        Button("删除目标组", role: .destructive) { prompt = PingTargetGroupPrompt(.delete, group: group) }
+    }
+}
+
+struct PingTargetGroupForm: View {
+    let store: PingTopStore
+    @ObservedObject var prompt: PingTargetGroupPrompt
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if prompt.action == .rename {
+                Text("重命名目标组").font(DiagnosticTypography.section)
+                TextField("目标组名称", text: $prompt.name)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("目标组名称")
+                    .onChange(of: prompt.name) { _ in prompt.error = nil }
+            } else {
+                Text("删除目标组？").font(DiagnosticTypography.section)
+                Text(verbatim: prompt.group.name).fontWeight(.semibold)
+                    .lineLimit(3).help(prompt.group.name)
+                Text("仅删除本机保存的目标组记录，不影响当前监控列表中的主机。")
+                    .foregroundStyle(WorkbenchPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            if let error = prompt.error {
+                Text(error).font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.failure)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Spacer()
+                Button("取消", action: close).keyboardShortcut(.cancelAction)
+                if prompt.action == .delete {
+                    Button("删除目标组", role: .destructive, action: confirm)
+                } else {
+                    Button("保存名称", action: confirm).keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .font(DiagnosticTypography.body)
+        .foregroundStyle(WorkbenchPalette.ink)
+    }
+
+    private func confirm() {
+        do {
+            switch prompt.action {
+            case .rename: try store.renameTargetGroup(id: prompt.group.id, to: prompt.name)
+            case .delete: try store.deleteTargetGroup(id: prompt.group.id)
+            }
+            close()
+        } catch {
+            prompt.error = error.localizedDescription
         }
     }
 }
 
 @MainActor
 private final class PingTopTargetGroupsPanelState: ObservableObject {
-    enum ManagementAction {
-        case rename(PingTopTargetGroup)
-        case delete(PingTopTargetGroup)
-        case rebuild(PingTopTargetGroupStorage.DamagedRevision)
-    }
-
-    @Published var action: ManagementAction?
+    @Published var prompt: PingTargetGroupPrompt?
+    @Published var rebuildRevision: PingTopTargetGroupStorage.DamagedRevision?
     @Published var newGroupName = ""
-    @Published var editedName = ""
     @Published var errorMessage: String?
 }
 
@@ -44,29 +94,9 @@ struct PingTopTargetGroupsPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            switch state.action {
-            case nil:
-                overview
-            case .rename(let group):
-                Text("重命名目标组").font(DiagnosticTypography.section)
-                TextField("目标组名称", text: $state.editedName)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { rename(group) }
-                HStack {
-                    Spacer()
-                    Button("取消", action: dismissAction)
-                    Button("保存名称") { rename(group) }
-                }
-            case .delete(let group):
-                confirmation(
-                    title: "删除目标组？",
-                    name: group.name,
-                    message: "将删除此组在本机保存的记录。",
-                    button: "删除目标组"
-                ) {
-                    try store.deleteTargetGroup(id: group.id)
-                }
-            case .rebuild(let damagedRevision):
+            if let prompt = state.prompt {
+                PingTargetGroupForm(store: store, prompt: prompt, close: dismissAction)
+            } else if let damagedRevision = state.rebuildRevision {
                 confirmation(
                     title: "重建本机目标组记录？",
                     name: state.newGroupName,
@@ -75,11 +105,13 @@ struct PingTopTargetGroupsPanel: View {
                 ) {
                     try save(replacing: damagedRevision)
                 }
+            } else {
+                overview
             }
-            if let errorMessage = state.errorMessage {
+            if state.prompt == nil, let errorMessage = state.errorMessage {
                 Text(errorMessage)
                     .font(DiagnosticTypography.detail)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(WorkbenchPalette.failure)
             }
         }
         .controlSize(.small)
@@ -93,14 +125,14 @@ struct PingTopTargetGroupsPanel: View {
         HStack(alignment: .firstTextBaseline) {
             if store.damagedTargetGroupRevision != nil {
                 Text("本机目标组记录无法读取。")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(WorkbenchPalette.warning)
             } else if store.targetGroups.isEmpty {
                 Text("还没有保存的目标组。")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WorkbenchPalette.muted)
             } else {
                 Text("载入会去重追加并保留现有统计。请手动开始或恢复监控。")
                     .font(DiagnosticTypography.detail)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WorkbenchPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 8)
@@ -112,7 +144,7 @@ struct PingTopTargetGroupsPanel: View {
             if let error = store.targetGroupLoadError {
                 Text(error.localizedDescription)
                     .font(DiagnosticTypography.detail)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(WorkbenchPalette.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ScrollView {
@@ -130,11 +162,11 @@ struct PingTopTargetGroupsPanel: View {
         if store.items.isEmpty {
             Text("添加目标后即可保存当前列表。")
                 .font(DiagnosticTypography.detail)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WorkbenchPalette.muted)
         } else {
             Text("按导入顺序保存全部 \(store.totalCount) 个目标。")
                 .font(DiagnosticTypography.detail)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WorkbenchPalette.muted)
             HStack {
                 TextField("目标组名称", text: $state.newGroupName)
                     .textFieldStyle(.roundedBorder)
@@ -154,7 +186,7 @@ struct PingTopTargetGroupsPanel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             Text("\(group.targets.count) 个")
                 .font(DiagnosticTypography.detail)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WorkbenchPalette.muted)
                 .monospacedDigit()
                 .fixedSize()
             Button("载入并追加") {
@@ -167,15 +199,7 @@ struct PingTopTargetGroupsPanel: View {
             .disabled(store.targetGroupLoadError != nil)
             .accessibilityLabel("载入并追加 \(group.name)")
             Menu {
-                Button("重命名…") {
-                    state.errorMessage = nil
-                    state.editedName = group.name
-                    state.action = .rename(group)
-                }
-                Button("删除…", role: .destructive) {
-                    state.errorMessage = nil
-                    state.action = .delete(group)
-                }
+                PingTargetGroupActions(group: group, prompt: $state.prompt)
             } label: {
                 Image(systemName: "ellipsis.circle")
             }
@@ -193,7 +217,7 @@ struct PingTopTargetGroupsPanel: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title).font(DiagnosticTypography.section)
             Text(name).lineLimit(2).help(name)
-            Text(message).font(DiagnosticTypography.detail).foregroundStyle(.secondary)
+            Text(message).font(DiagnosticTypography.detail).foregroundStyle(WorkbenchPalette.muted)
             HStack {
                 Spacer()
                 Button("取消", action: dismissAction)
@@ -210,7 +234,7 @@ struct PingTopTargetGroupsPanel: View {
         guard hasGroupName else { return }
         if let damagedRevision = store.damagedTargetGroupRevision {
             state.errorMessage = nil
-            state.action = .rebuild(damagedRevision)
+            state.rebuildRevision = damagedRevision
         } else {
             perform { try save() }
         }
@@ -225,12 +249,9 @@ struct PingTopTargetGroupsPanel: View {
         state.newGroupName = ""
     }
 
-    private func rename(_ group: PingTopTargetGroup) {
-        perform { try store.renameTargetGroup(id: group.id, to: state.editedName) }
-    }
-
     private func dismissAction() {
-        state.action = nil
+        state.prompt = nil
+        state.rebuildRevision = nil
         state.errorMessage = nil
     }
 
@@ -241,7 +262,7 @@ struct PingTopTargetGroupsPanel: View {
         } catch {
             if let groupError = error as? PingTopTargetGroupError,
                [.storageChanged, .missingGroup, .unreadableStorage].contains(groupError) {
-                state.action = nil
+                state.rebuildRevision = nil
             }
             state.errorMessage = error.localizedDescription
         }

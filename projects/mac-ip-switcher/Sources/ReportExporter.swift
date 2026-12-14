@@ -90,9 +90,6 @@ enum ReportExporter {
         if store.resultFilter != .all || store.scopedIDs != nil {
             conclusions.append("筛选为\(store.resultFilter.rawValue)，搜索与圈选范围内共 \(store.scopedItems.count) 个目标。连通指最近一次有应答，可能有历史丢包。")
         }
-        if store.matrixReview != .all {
-            conclusions.append("矩阵筛选条件为\(store.matrixReview.rawValue)。")
-        }
         if sent > 0 {
             let loss = Double(sent - received) * 100.0 / Double(sent)
             conclusions.append(String(format: "共发送 %d 次，收到 %d 次应答，综合丢包率 %.1f%%。", sent, received, loss))

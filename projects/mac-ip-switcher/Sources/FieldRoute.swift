@@ -199,7 +199,7 @@ final class RouteLedger {
     let file: URL
     var read: () throws -> [KernelEntry] = KernelRoutes.snapshot
     init(file: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("local.dylan.ip-switcher/route-v1.json")) { self.file = file }
+        .appendingPathComponent("\(RunningBuild.storageDirectory)/route-v1.json")) { self.file = file }
 
     func record() throws -> OwnedRoute? {
         do { return try JSONDecoder().decode(OwnedRoute.self, from: Data(contentsOf: file)) }

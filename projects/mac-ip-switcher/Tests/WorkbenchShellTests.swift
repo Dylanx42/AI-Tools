@@ -9,6 +9,7 @@ func runWorkbenchShellTests() {
     verifyDiagnosticInterfaceSnapshots()
     verifyStaleSelection(preview)
     verifyQuickEntry()
+    verifyInterfaceAliases()
     verifyResultTransfers(preview)
     verifyHistoryRouteTransfers()
     print("PASS 工作台外壳：剪贴板导入、批量 Ping 出接口冲突、采集结果与历史路由转发")
@@ -145,7 +146,8 @@ private func verifyQuickEntry() {
     defer { board.releaseGlobally() }
     board.setString("203.0.113.73", forType: .string)
     bench.importPingTopClipboard(board)
-    precondition(!ping.abnormalOnly && ping.filteredAndSortedItems.contains { $0.targetInput == "203.0.113.73" })
+    precondition(ping.abnormalOnly && ping.filteredAndSortedItems.count == 2)
+    precondition(ping.items.last?.targetInput == "203.0.113.73" && ping.matches(ping.items.last!, filter: .review))
     ping.removeItem(id: ping.items.last!.id)
     button("网络配置")!.performClick(nil)
     precondition(bench.selectedTabIndex == WorkbenchTab.network.rawValue && opens == 4)
@@ -162,6 +164,50 @@ private func verifyQuickEntry() {
     preset.performClick(nil)
     precondition(opens == previousOpens && app.monitor.report == nil)
     print("PASS 菜单栏速览：本机状态快照、复制 IPv4、异常筛选、运行状态和默认入口")
+}
+
+@MainActor
+private func verifyInterfaceAliases() {
+    let fixture = Fixture()
+    let wire = fixture.service
+    let wifi = Service(locationID: wire.locationID, id: "alias-wifi", name: "系统 Wi-Fi", device: "en0",
+                       enabled: true, ipv4Enabled: true, config: fixture.original, current: fixture.original,
+                       isWiFi: true, linkActive: true)
+    let suite = "local.ip-switcher.aliases." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let aliases = InterfaceAliasStore(defaults: defaults)
+    let bench = Workbench(aliasStore: aliases)
+    let quick = QuickEntry(aliasStore: aliases)
+    bench.setCatalog([wire, wifi], selected: wire, saved: [])
+    bench.showCurrent(wire, matchingPreset: "测试预设")
+    bench.current.stringValue += "\n原配置　\(fixture.original.summary)"
+    quick.update(wire, wifiService: wifi, presets: [], unread: false, canRestore: false)
+
+    let row = bench.interfaceRows[0]
+    let wifiRow = bench.interfaceRows[1]
+    let reset = row.menu!.items[1]
+    precondition(row.isSelected && !wifiRow.isSelected && wifiRow.title == "Wi-Fi")
+    precondition(row.menu!.items.map(\.title) == ["重命名网卡…", "恢复默认名称"] && !reset.isEnabled)
+    aliases.setAlias("  现场维护口  ", for: wire.id)
+    precondition(row.title == "现场维护口" && reset.isEnabled)
+    precondition(bench.current.interfaceName.stringValue == row.title
+                 && bench.current.stringValue.contains("匹配预设　测试预设") && bench.current.stringValue.contains("原配置"))
+    precondition(containsVisibleLabel("\(wire.device) · 现场维护口", in: quick.view))
+    precondition(InterfaceAliasStore(defaults: UserDefaults(suiteName: suite)!).alias(for: wire.id) == "现场维护口")
+    precondition(row.service.name == wire.name && row.service.id == wire.id)
+
+    aliases.setAlias("办公无线", for: wifi.id)
+    precondition(wifiRow.title == "办公无线" && containsVisibleLabel("办公无线", in: quick.view))
+    aliases.setAlias(" \n ", for: wifi.id)
+    precondition(wifiRow.title == "Wi-Fi" && containsVisibleLabel("无线 IPv4", in: quick.view))
+    precondition(NSApp.sendAction(reset.action!, to: reset.target, from: reset))
+    precondition(row.title == wire.workbenchName && !reset.isEnabled && aliases.alias(for: wire.id) == nil)
+    precondition(bench.current.interfaceName.stringValue == wire.workbenchName
+                 && containsVisibleLabel("\(wire.device) · \(wire.workbenchName)", in: quick.view))
+    precondition(InterfaceAliasStore(defaults: UserDefaults(suiteName: suite)!).alias(for: wire.id) == nil)
+    precondition(!bench.window.isVisible && !bench.window.isKeyWindow)
+    print("PASS 网卡别名持久化、清空和恢复默认，常驻行、状态卡和速览同步")
 }
 
 @MainActor
@@ -416,14 +462,17 @@ private func verifyNetworkKeyboard(wire: Service, wifi: Service, saved: Preset, 
 
     let preset = bench.presets.arrangedSubviews.first as! NSButton
     let sendTo = bench.refreshButton.superview!.subviews.first { $0 is NSPopUpButton } as! NSPopUpButton
+    let wireRow = bench.interfaceRows[0]
+    let wifiRow = bench.interfaceRows[1]
     let manual: [NSControl] = [bench.address, bench.mask, bench.gateway, bench.saveName]
     let wiredFields = manual + [bench.destination, bench.nextHop]
     bench.fill(fixture.manual)
     bench.current.stringValue += String(repeating: "\n离线网卡状态", count: 12)
     root.layoutSubtreeIfNeeded()
     precondition(!clip.bounds.intersects(bench.primary.convert(bench.primary.bounds, to: clip)))
-    precondition(window.makeFirstResponder(bench.devices))
-    let editorOrder = [preset, bench.newButton, bench.refreshButton, sendTo, bench.mode] + wiredFields + [bench.primary]
+    precondition(window.makeFirstResponder(wireRow))
+    let editorOrder: [NSControl] = [wifiRow, preset, bench.newButton, bench.refreshButton, bench.copyParameters, sendTo]
+        + bench.mode.segments + wiredFields + [bench.primary]
     for control in editorOrder { tab(control) }
     let previewOffset = clip.bounds.minY
     precondition(previewOffset > 0, "Tab 到预览时应滚动表单")
@@ -431,7 +480,7 @@ private func verifyNetworkKeyboard(wire: Service, wifi: Service, saved: Preset, 
     precondition(clip.bounds.minY < previewOffset, "Shift-Tab 返回上方输入时应向上滚动")
     for control in editorOrder.dropFirst() { tab(control) }
     tab(bench.details)
-    tab(bench.devices)
+    tab(wireRow)
     tab(bench.details, backwards: true)
     key(" ", kVK_Space)
     precondition(bench.details.state == .on)
@@ -455,15 +504,21 @@ private func verifyNetworkKeyboard(wire: Service, wifi: Service, saved: Preset, 
     tab(bench.primary)
     key("\r", kVK_Return, repeatKey: true)
     precondition(app.monitor.report?.phase == .draft, "重复回车不能提交草稿")
-    tab(bench.devices)
+    tab(wireRow)
     tab(bench.primary, backwards: true)
     tab(bench.secondary, backwards: true)
     tab(bench.adjust, backwards: true)
     key("\r", kVK_Return)
 
-    expectFocus(bench.mode)
+    expectFocus(bench.mode.segments[0])
     precondition(clip.bounds.minY <= 1 && bench.address.stringValue == fixture.manual.address)
-    for control in wiredFields + [bench.primary, bench.details] { tab(control) }
+    key("\u{F703}", kVK_RightArrow)
+    expectFocus(bench.mode.segments[1])
+    precondition(bench.mode.selectedSegment == 1 && bench.address.isHiddenOrHasHiddenAncestor)
+    key("\u{F702}", kVK_LeftArrow)
+    expectFocus(bench.mode.segments[0])
+    precondition(bench.mode.selectedSegment == 0 && bench.address.stringValue == fixture.manual.address)
+    for control in [bench.mode.segments[1]] + wiredFields + [bench.primary, bench.details] { tab(control) }
     tab(bench.primary, backwards: true)
     key(" ", kVK_Space)
     expectFocus(bench.adjust)
@@ -475,10 +530,11 @@ private func verifyNetworkKeyboard(wire: Service, wifi: Service, saved: Preset, 
     precondition(app.monitor.report?.phase == .cancelled)
     expectFocus(bench.primary)
 
-    bench.onDevice(wifi.recoveryKey)
-    expectFocus(bench.mode)
+    wifiRow.performClick(nil)
+    expectFocus(bench.mode.segments[0])
+    precondition(app.selected?.recoveryKey == wifi.recoveryKey && wifiRow.isSelected && !wireRow.isSelected)
     bench.fill(fixture.manual)
-    for control in manual + [bench.primary] { tab(control) }
+    for control in [bench.mode.segments[1]] + manual + [bench.primary] { tab(control) }
     key(" ", kVK_Space)
     expectFocus(bench.adjust)
     tab(bench.secondary)
@@ -505,9 +561,15 @@ private func verifyNetworkKeyboard(wire: Service, wifi: Service, saved: Preset, 
 
 @MainActor
 func checkShellLayouts(output: URL?) throws {
-    let bench = Workbench()
+    let suite = "local.ip-switcher.layout.aliases." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let aliases = InterfaceAliasStore(defaults: defaults)
+    let bench = Workbench(aliasStore: aliases)
     let fixture = Fixture()
-    let wire = fixture.service
+    let wire = Service(locationID: fixture.service.locationID, id: fixture.service.id, name: "以太网转换器",
+                       device: "en3", enabled: true, ipv4Enabled: true, config: fixture.original,
+                       current: fixture.original, linkActive: true, isEthernet: true)
     let wifi = Service(locationID: wire.locationID, id: "wifi", name: "Wi-Fi", device: "en0",
                        enabled: true, ipv4Enabled: true, config: fixture.original, current: fixture.original,
                        isWiFi: true, linkActive: true)
@@ -516,7 +578,15 @@ func checkShellLayouts(output: URL?) throws {
     let window = bench.window
     let root = window.contentView!
     let scroll = bench.current.enclosingScrollView!
-    let sidebar = bench.devices.enclosingScrollView!
+    let sidebar = bench.interfaceList.enclosingScrollView!
+    let main = scroll.superview!
+    let formView = scroll.documentView!.subviews[0]
+    let footer = bench.note.superview!
+    let narrowSize = NSSize(width: 676, height: 520)
+    precondition(window.contentMinSize == narrowSize
+                 && window.styleMask == [.titled, .closable, .resizable, .miniaturizable])
+    bench.interfaceContext.apply(LocalNetworkContext(capturedAt: Date(), defaultExitDescription: "Wi-Fi（en0）",
+                                                      defaultExitDevice: "en0", primaryIPv4: "203.0.113.9", interfaces: []))
     var primaryActions = 0
     bench.action = { primaryActions += 1 }
     let returnKey = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
@@ -533,8 +603,10 @@ func checkShellLayouts(output: URL?) throws {
     }
 
     func edit(_ service: Service) {
-        bench.setCatalog([wire, wifi], selected: service, saved: service.wired ? [saved] : [])
-        bench.showCurrent(service, matchingPreset: nil)
+        bench.setCatalog([service.wired ? service : wire, service.isWiFi ? service : wifi],
+                         selected: service, saved: service.wired ? [saved] : [])
+        bench.showCurrent(service, matchingPreset: service.wired ? saved.name : nil,
+                          managedRoute: service.wired ? "内核回读一致" : "无受管路由")
         bench.fill(fixture.manual)
         bench.saveName.stringValue = service.wired ? saved.name : ""
         bench.destination.stringValue = service.wired ? "198.51.100.0/24" : ""
@@ -545,20 +617,62 @@ func checkShellLayouts(output: URL?) throws {
 
     func verifyEditor(lastField: NSTextField, size: NSSize) {
         root.layoutSubtreeIfNeeded()
-        let form = frame(bench.current.superview!)
+        let form = frame(formView)
+        let mainFrame = frame(main)
+        let viewport = frame(scroll.contentView)
         let sidebarContents = frame(sidebar.documentView!.subviews[0])
         let button = frame(bench.primary)
         let field = frame(lastField)
         precondition(root.bounds.size == size, "外壳约束改变了窗口尺寸")
-        precondition((15...28).contains(form.minX - frame(sidebar).maxX)
-                     && abs(form.maxY - sidebarContents.maxY) <= 1,
-                     "表单应贴近侧栏，两个内容列的上沿应对齐")
-        precondition(bench.address.frame.width >= 170 && form.width <= 721)
-        if size.width > 1000 { precondition(form.width >= 680, "宽屏应让表单适度展开") }
+        precondition(abs(frame(sidebar).width - 232) <= 1 && abs(form.maxY - sidebarContents.maxY) <= 1,
+                     "侧栏应为 232 点，表单与侧栏内容的上沿应对齐")
+        let groups = (sidebar.documentView!.subviews[0] as! NSStackView).arrangedSubviews
+        let groupTitles = groups.compactMap { ($0 as? NSStackView)?.arrangedSubviews.first as? NSTextField }
+        precondition(groupTitles.map(\.stringValue) == ["网络接口", "预设", "历史与恢复"]
+                     && groupTitles.allSatisfy { $0.font == .systemFont(ofSize: 12, weight: .semibold) })
+        precondition(bench.interfaceRows.count == 2 && bench.interfaceRows.filter(\.isSelected).count == 1)
+        for row in bench.interfaceRows {
+            precondition(row.font == .systemFont(ofSize: 13, weight: .medium) && abs(row.bounds.height - 42) <= 1
+                         && frame(sidebar.contentView).contains(frame(row)), "网卡应同时显示在侧栏内")
+        }
+        let rows = [bench.newButton, bench.history, bench.restoreButton, bench.routeUndo]
+            + bench.presets.arrangedSubviews.compactMap { $0 as? NSButton }
+        for row in rows {
+            precondition(row.font?.pointSize == 13.5 && abs(row.bounds.height - 32) <= 1
+                         && row.intrinsicContentSize.width <= row.bounds.width + 1
+                         && frame(sidebar.contentView).contains(frame(row)),
+                         "侧栏「\(row.title)」字号 \(row.font?.pointSize ?? 0)，固有尺寸 \(row.intrinsicContentSize)，位置 \(frame(row))，控件 \(row.bounds)，侧栏 \(frame(sidebar.contentView))")
+        }
+        precondition(!bench.restoreButton.title.hasSuffix("…") && !bench.routeUndo.title.hasSuffix("…"))
+        precondition(abs(form.midX - mainFrame.midX) <= 2, "表单应在右侧主区水平居中")
+        precondition(frame(bench.current).width > 0 && viewport.contains(frame(bench.current))
+                     && viewport.contains(frame(bench.current.interfaceName))
+                     && viewport.contains(frame(bench.current.runtime)), "状态概览应完整显示在正文区内")
+        let overviewControls = [bench.current.deviceName, bench.current.configurationMode, bench.current.subnet,
+                                bench.current.router, bench.current.defaultExit, bench.current.managedRoute] as [NSView]
+            + [bench.refreshButton, bench.copyParameters]
+        precondition(overviewControls.allSatisfy { viewport.contains(frame($0)) && frame($0).width > 0 })
+        let metrics = [bench.current.runtime, bench.current.subnet, bench.current.router, bench.current.defaultExit]
+        for (left, right) in zip(metrics, metrics.dropFirst()) {
+            precondition(frame(left).maxX <= frame(right).minX && abs(frame(left).width - frame(right).width) <= 1,
+                         "网络状态应保持四栏等宽且不重叠")
+        }
+        precondition(bench.current.runtime.font?.pointSize == (size == narrowSize ? 10.5 : 16))
+        precondition(abs(frame(bench.address).minX - form.minX - 20) <= 1
+                     && abs(form.maxX - frame(bench.mask).maxX - 20) <= 1,
+                     "输入列应与卡片内边距对齐：\(form)，\(frame(bench.address))，\(frame(bench.mask))")
+        if size == narrowSize {
+            precondition(abs(form.minX - mainFrame.minX - 22) <= 1 && abs(mainFrame.maxX - form.maxX - 22) <= 1
+                         && form.minX >= viewport.minX && form.maxX <= viewport.maxX
+                         && bench.address.frame.width >= 170 && bench.mask.frame.width >= 170,
+                         "窄窗表单应贴近两侧留白并完整显示双列字段")
+        } else {
+            precondition(abs(form.width - min(850, mainFrame.width - 44)) <= 1, "宽窗表单上限为 850 点")
+        }
         precondition(bench.primary.enclosingScrollView === scroll
                      && (8...38).contains(field.minY - button.maxY) && abs(button.maxX - form.maxX) <= 1,
                      "预览按钮应在最后一组字段下方，并与表单右侧对齐")
-        precondition(frame(scroll.contentView).contains(button), "常规表单的预览按钮应在可视区")
+        precondition(viewport.contains(button), "常规表单的预览按钮应在可视区")
         precondition(bench.primary.keyEquivalent == "\r" && bench.address.nextKeyView === bench.mask
                      && bench.primary.nextKeyView === bench.details, "编辑态预览按钮应排在详细信息之前")
         verifyReturn()
@@ -570,13 +684,23 @@ func checkShellLayouts(output: URL?) throws {
 
     let sizes: [(NSSize, String)] = [
         (NSSize(width: 1440, height: 900), "1440x900"),
-        (window.contentMinSize, "676x520")
+        (NSSize(width: 1080, height: 720), "1080x720"),
+        (narrowSize, "676x520")
     ]
     for (size, suffix) in sizes {
         window.setContentSize(size)
         window.appearance = NSAppearance(named: .aqua)
         edit(wire)
         verifyEditor(lastField: bench.nextHop, size: size)
+        let row = bench.interfaceRows[0]
+        precondition(row.isSelected && row.title == "有线 · 以太网转换器" && row.subtitle == "en3 · \(wire.current.address)"
+                     && bench.current.interfaceName.stringValue == row.title && bench.current.deviceName.stringValue == "en3"
+                     && bench.current.runtime.stringValue == wire.current.address
+                     && bench.current.subnet.stringValue == wire.current.mask
+                     && bench.current.router.stringValue == "—"
+                     && bench.current.defaultExit.stringValue == "Wi-Fi（en0）" && bench.current.managedRoute.stringValue == "内核回读一致"
+                     && bench.current.configurationMode.stringValue == "手动"
+                     && bench.current.evidence.stringValue.contains("匹配预设　\(saved.name)"))
         try save("有线表单-\(suffix).png")
         edit(wifi)
         verifyEditor(lastField: bench.saveName, size: size)
@@ -589,13 +713,17 @@ func checkShellLayouts(output: URL?) throws {
         bench.state(editing: false, busy: false, primary: "确认并授权", back: true, review: "变更预览", canAdjust: true)
         root.layoutSubtreeIfNeeded()
         precondition(bench.primary.enclosingScrollView == nil && bench.preview.enclosingScrollView === scroll)
+        let form = frame(formView)
+        let reviewActions = frame(footer.superview!)
+        precondition(abs(reviewActions.minX - form.minX) <= 1 && abs(reviewActions.maxX - form.maxX) <= 1,
+                     "底部固定操作栏应与表单两侧对齐")
         for button in [bench.adjust, bench.secondary, bench.primary] {
             precondition(!button.isHiddenOrHasHiddenAncestor && root.bounds.contains(frame(button))
                          && button.fittingSize.width <= button.bounds.width + 1, "确认页操作按钮应完整可见")
         }
         let count = primaryActions
         precondition(bench.adjust.nextKeyView === bench.secondary && bench.secondary.nextKeyView === bench.primary
-                     && bench.primary.nextKeyView === bench.devices, "固定操作栏重新挂载后应完成双向焦点链")
+                     && bench.primary.nextKeyView === bench.interfaceRows[0], "固定操作栏重新挂载后应完成双向焦点链")
         precondition(!root.performKeyEquivalent(with: returnKey) && primaryActions == count,
                      "预览页的回车只应触发已聚焦的操作")
         try save("变更预览-\(suffix).png")
@@ -605,20 +733,62 @@ func checkShellLayouts(output: URL?) throws {
     edit(wire)
     verifyEditor(lastField: bench.nextHop, size: window.contentMinSize)
     try save("有线表单-676x520-深色.png")
+    let longAlias = String(repeating: "现场远程维护网卡", count: 8)
+    aliases.setAlias(longAlias, for: wire.id)
+    verifyEditor(lastField: bench.nextHop, size: narrowSize)
+    precondition(bench.current.interfaceName.toolTip == longAlias && bench.interfaceRows[0].toolTip?.hasPrefix(longAlias) == true)
+    aliases.setAlias("", for: wire.id)
+    var disconnected = wire
+    disconnected.linkActive = false
+    edit(disconnected)
+    verifyEditor(lastField: bench.nextHop, size: narrowSize)
+    precondition(bench.current.stringValue.contains("运行 IPv4　链路断开")
+                 && bench.interfaceRows[0].subtitle == "en3 · 链路断开"
+                 && bench.current.runtime.stringValue == "链路断开" && bench.current.subnet.stringValue == "—"
+                 && containsVisibleLabel("静态 IPv4 未生效", in: bench.current)
+                 && containsVisibleLabel("匹配预设　\(saved.name)", in: bench.current))
+    try save("有线断线未生效-676x520-深色.png")
+    disconnected.devicePresent = false
+    bench.showCurrent(disconnected, matchingPreset: saved.name)
+    precondition(bench.current.runtime.stringValue == "设备未接入"
+                 && bench.current.managedRoute.stringValue == "路由尚未核对")
+    bench.showCurrent(nil, matchingPreset: nil)
+    precondition(bench.current.stringValue == "请选择有线网卡或 Wi-Fi。"
+                 && bench.current.runtime.isHiddenOrHasHiddenAncestor && bench.current.configurationMode.isHiddenOrHasHiddenAncestor)
+    bench.current.stringValue = "历史网卡"
+    bench.current.stringValue += "\n原配置　\(fixture.original.summary)"
+    precondition(containsVisibleLabel("原配置", in: bench.current), "历史场景应继续显示通过原接口附加的证据")
+    edit(wire)
     bench.detailText.stringValue = String(repeating: "离线测试状态\n", count: 24)
     bench.details.performClick(nil)
     root.layoutSubtreeIfNeeded()
     let document = scroll.documentView!
-    precondition(document.bounds.height > scroll.contentView.bounds.height)
+    precondition(bench.details.state == .on && document.bounds.height > scroll.contentView.bounds.height)
     document.scroll(NSPoint(x: 0, y: document.bounds.height - scroll.contentView.bounds.height))
     precondition(scroll.contentView.bounds.minY > 0 && !bench.probeButton.visibleRect.isEmpty,
                  "窄窗应能滚动到验证授权和详细信息")
+    try save("详细信息-676x520-深色.png")
+    bench.details.performClick(nil)
+    precondition(bench.details.state == .off && bench.probeButton.isHiddenOrHasHiddenAncestor)
 
     bench.timeline.stringValue = "已核对\n系统配置\t\(fixture.manual.summary)"
     bench.state(editing: false, busy: false, primary: "预览恢复", back: false, review: "最近一次结果", showsTimeline: true)
     root.layoutSubtreeIfNeeded()
     precondition(bench.primary.enclosingScrollView == nil && bench.timeline.enclosingScrollView === scroll
                  && abs(scroll.contentView.bounds.minY) <= 1, "结果页应从顶部开始，恢复操作应保持可见")
+    let extra = (10...25).map { index in
+        Service(locationID: wire.locationID, id: "adapter-\(index)", name: "额外网卡 \(index)", device: "en\(index)",
+                enabled: true, ipv4Enabled: true, config: fixture.original, current: fixture.original, isEthernet: true)
+    }
+    bench.setCatalog([wire, wifi] + extra, selected: wire, saved: [saved])
+    root.layoutSubtreeIfNeeded()
+    let last = bench.interfaceRows.last!
+    var selectedKey: String?
+    bench.onDevice = { selectedKey = $0 }
+    last.scrollToVisible(last.bounds)
+    last.performClick(nil)
+    precondition(sidebar.contentView.bounds.minY > 0 && frame(sidebar.contentView).contains(frame(last))
+                 && selectedKey == extra.last?.recoveryKey, "较长的网卡列表应能滚动并选择尾部网卡")
     print("PASS 网络配置宽窄布局、表单预览位置、固定确认与恢复操作、滚动及按键顺序")
-    verifyNetworkKeyboard(wire: wire, wifi: wifi, saved: saved, fixture: fixture)
+    verifyNetworkKeyboard(wire: fixture.service, wifi: wifi, saved: saved, fixture: fixture)
 }

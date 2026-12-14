@@ -15,13 +15,23 @@ enum WorkbenchIcon: String, CaseIterable {
         }
     }
 
-    @MainActor private static let originalArtwork = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
-        .flatMap { NSImage(contentsOf: $0) }
+    @MainActor private static let originalArtwork: NSImage? = {
+        if let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") {
+            return NSImage(contentsOf: url)
+        }
+        #if REGRESSION
+        // test.sh compiles a standalone executable without an application bundle.
+        let project = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        return NSImage(contentsOf: project.appendingPathComponent("Resources/AppIcon.icns"))
+        #else
+        return nil
+        #endif
+    }()
 
     @MainActor
     func previewImage(size: CGFloat = 18) -> NSImage {
         guard self == .original else { return renderedImage(size: size, template: false) }
-        let image = (Self.originalArtwork?.copy() as? NSImage) ?? statusImage()
+        let image = applicationImage() ?? statusImage()
         image.size = NSSize(width: size, height: size)
         image.accessibilityDescription = title
         return image
@@ -39,7 +49,12 @@ enum WorkbenchIcon: String, CaseIterable {
 
     @MainActor
     func applicationImage() -> NSImage? {
-        self == .original ? nil : renderedImage(size: 512, template: false)
+        if self == .original {
+            let image = Self.originalArtwork?.copy() as? NSImage
+            image?.accessibilityDescription = title
+            return image
+        }
+        return renderedImage(size: 512, template: false)
     }
 
     private var background: CGColor? {

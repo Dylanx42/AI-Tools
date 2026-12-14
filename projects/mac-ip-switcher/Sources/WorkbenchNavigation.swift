@@ -23,7 +23,6 @@ enum WorkbenchTab: Int, CaseIterable {
 struct WorkbenchNavigation: View {
     @ObservedObject private var theme = WorkbenchThemeSelection.shared
     @ObservedObject private var icon = WorkbenchIconSelection.shared
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject var selection: WorkbenchSelection
     let select: (Int) -> Void
     let selectTheme: (WorkbenchTheme) -> Void
@@ -31,59 +30,37 @@ struct WorkbenchNavigation: View {
 
     static let height: CGFloat = 57
 
-    private var glass: Bool {
-        WorkbenchGlass.isEnabled(theme: theme.current, reduceTransparency: reduceTransparency)
-    }
-
     var body: some View {
-        WorkbenchGlass.controls(enabled: glass) {
-            HStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    ForEach(WorkbenchTab.allCases, id: \.self) { item in
-                        tab(item)
-                    }
+        HStack(spacing: 10) {
+            HStack(spacing: 5) {
+                ForEach(WorkbenchTab.allCases, id: \.self) { item in
+                    tab(item)
                 }
-                .padding(3)
-                .background {
-                    if !glass {
-                        Capsule().fill(WorkbenchPalette.surface)
-                            .overlay { Capsule().strokeBorder(WorkbenchPalette.line) }
-                    }
-                }
-
-                Spacer(minLength: 5)
-                themeMenu
             }
+            .padding(3)
+            .background {
+                Capsule().fill(WorkbenchPalette.surface)
+                    .overlay { Capsule().strokeBorder(WorkbenchPalette.line) }
+            }
+
+            Spacer(minLength: 5)
+            themeMenu
         }
         .padding(.horizontal, 14)
         .frame(height: Self.height)
-        .background {
-            switch theme.current {
-            case .warmPaper:
-                WorkbenchPalette.canvas
-            case .liquidGlass:
-                if reduceTransparency { WorkbenchPalette.canvas }
-                else if glass { WorkbenchPalette.canvas.opacity(0.26) }
-                else {
-                    Rectangle().fill(.regularMaterial)
-                        .overlay { WorkbenchPalette.canvas.opacity(0.62) }
-                }
-            case .prism:
-                LinearGradient(colors: [WorkbenchPalette.selectionTint, WorkbenchPalette.surface, WorkbenchPalette.canvas],
-                               startPoint: .leading, endPoint: .trailing)
-            }
-        }
+        .background(WorkbenchPalette.canvas)
         .overlay(alignment: .bottom) { WorkbenchPalette.line.frame(height: 1).allowsHitTesting(false) }
     }
 
     private var themeMenu: some View {
         Menu {
-            ForEach(WorkbenchTheme.allCases, id: \.self) { value in
-                Button { selectTheme(value) } label: {
-                    if theme.current == value { Label(value.title, systemImage: "checkmark") }
-                    else { Text(value.title) }
+            Picker("外观", selection: Binding(get: { theme.current }, set: selectTheme)) {
+                ForEach(WorkbenchTheme.allCases, id: \.self) { value in
+                    Text(value.title).tag(value)
                 }
             }
+            .pickerStyle(.inline)
+            .labelsHidden()
             Divider()
             Menu("应用图标") {
                 Picker("应用图标", selection: Binding(get: { icon.current }, set: selectIcon)) {
@@ -100,20 +77,22 @@ struct WorkbenchNavigation: View {
                 .labelsHidden()
             }
         } label: {
-            Label {
-                Text("主题")
-            } icon: {
-                Image(nsImage: icon.current.previewImage()).renderingMode(.original)
+            HStack(spacing: 5) {
+                Text("外观")
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8, weight: .semibold))
+                    .accessibilityHidden(true)
             }
             .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(WorkbenchPalette.ink)
             .fixedSize()
             .padding(.horizontal, 6)
             .padding(.vertical, 4)
         }
         .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
         .fixedSize()
         .padding(.horizontal, 6)
-        .workbenchGlassControl(enabled: glass)
         .accessibilityLabel("外观主题与应用图标")
     }
 
@@ -136,14 +115,13 @@ struct WorkbenchNavigation: View {
                 .padding(.horizontal, 11)
                 .frame(height: 34)
                 .background {
-                    if active && !glass {
+                    if active {
                         Capsule().fill(WorkbenchPalette.selectionTint)
                     }
                 }
                 .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .workbenchGlassControl(enabled: glass && active, tint: WorkbenchPalette.selectionTint.opacity(0.65))
         .help("\(item.title)　⌘\(item.rawValue + 1)")
         .accessibilityAddTraits(active ? .isSelected : [])
     }

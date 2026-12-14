@@ -15,6 +15,7 @@ import Combine
     private let configuredWireIP = NSButton()
     private let wirePreset = label("")
     private let wifiIP = NSButton()
+    private let wifiTitle = label("无线 IPv4", color: WorkbenchPalette.secondary)
     private var wifiRow: NSStackView!
     private var wireRuntimeRow: NSStackView!
     private var wireConfiguredRow: NSStackView!
@@ -34,6 +35,10 @@ import Combine
     private var tunnelButtons: [String: NSButton] = [:]
     private var tunnels: [Tunnel] = []
     private var configuration: Configuration?
+    private let aliasStore: InterfaceAliasStore
+    private var aliasChanges: AnyCancellable?
+    private var shownService: Service?
+    private var shownWiFi: Service?
     private var refreshSubscription: AnyCancellable?
     var refreshNetwork: () -> Void = {}
     private var pingSummary: PingSummary?
@@ -55,7 +60,6 @@ import Combine
 
     private struct Configuration: Equatable {
         let serviceKey: String?
-        let wireName: String
         let isWiFi: Bool
         let independentWiFiDevice: String?
         let independentWiFiAddress: String?
@@ -67,6 +71,17 @@ import Combine
         let unread: Bool
         let canRestore: Bool
     }
+
+    init(aliasStore: InterfaceAliasStore? = nil) {
+        self.aliasStore = aliasStore ?? .shared
+        super.init(nibName: nil, bundle: nil)
+        aliasChanges = self.aliasStore.changes.sink { [weak self] id in
+            guard let self, id == self.shownService?.id || id == self.shownWiFi?.id else { return }
+            self.updateInterfaceNames()
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     private struct Tunnel: Equatable {
         let device: String
@@ -127,7 +142,7 @@ import Combine
         stack.spacing = 9
         stack.edgeInsets = NSEdgeInsets(top: 12, left: inset, bottom: 12, right: inset)
         stack.translatesAutoresizingMaskIntoConstraints = false
-        view = WorkbenchSurface(fill: WorkbenchPalette.paper, themedChrome: true, allowsDesktopBackdrop: true)
+        view = WorkbenchSurface(fill: WorkbenchPalette.paper)
         view.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.topAnchor.constraint(equalTo: view.topAnchor),
@@ -161,7 +176,9 @@ import Combine
         configureCopyButton(wireIP)
         configureCopyButton(configuredWireIP)
         configureCopyButton(wifiIP)
-        wifiRow = networkRow("无线 IPv4", value: wifiIP)
+        wifiRow = networkRow("无线 IPv4", value: wifiIP, label: wifiTitle)
+        wifiTitle.lineBreakMode = .byTruncatingTail
+        wifiTitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         wifiRow.isHidden = true
         wireRuntimeRow = networkRow("运行地址", value: NSStackView(views: [wireIP, noWireIP]))
         wireConfiguredRow = networkRow("已配置 IPv4 · 未生效", value: configuredWireIP)
@@ -252,7 +269,10 @@ import Combine
 
     func update(_ service: Service?, wifiService: Service? = nil, presets: [Preset], matchingPreset: String? = nil, unread: Bool, canRestore: Bool) {
         _ = view
-        let display = Configuration(serviceKey: service?.recoveryKey, wireName: service.map { "\($0.device) · \($0.name)" } ?? "未选择",
+        shownService = service
+        shownWiFi = wifiService
+        updateInterfaceNames()
+        let display = Configuration(serviceKey: service?.recoveryKey,
                                     isWiFi: service?.isWiFi == true,
                                     independentWiFiDevice: wifiService?.device,
                                     independentWiFiAddress: wifiService?.runningIPv4?.address,
@@ -261,10 +281,6 @@ import Combine
                                     unread: unread, canRestore: canRestore)
         guard configuration != display else { return }
         wireTitle.stringValue = display.isWiFi ? "无线网卡" : "有线网卡"
-        if configuration?.wireName != display.wireName {
-            wireName.stringValue = display.wireName
-            wireName.toolTip = display.wireName
-        }
         if configuration?.runningIP != display.runningIP, let address = display.runningIP {
             setCopyTitle(wireIP, text: address, address: address)
         }
@@ -306,6 +322,20 @@ import Combine
             wifiRow.isHidden = true
         }
         updateSize()
+    }
+
+    private func updateInterfaceNames() {
+        let name = shownService.map { "\($0.device) · \(aliasStore.displayName(for: $0))" } ?? "未选择"
+        let wifiAlias = shownWiFi.flatMap { aliasStore.alias(for: $0.id) }
+        if wireName.stringValue != name {
+            wireName.stringValue = name
+            wireName.toolTip = name
+        }
+        let wifiName = wifiAlias ?? "无线 IPv4"
+        if wifiTitle.stringValue != wifiName {
+            wifiTitle.stringValue = wifiName
+            wifiTitle.toolTip = wifiAlias
+        }
     }
 
     func updateNetwork(_ context: DiagnosticInterfaceContext, loadingServices: Bool = false) {

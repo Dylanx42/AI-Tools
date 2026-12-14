@@ -25,7 +25,7 @@ enum PingTopTargetGroupError: LocalizedError, Equatable {
         case .invalidName: return "请输入单行目标组名称。"
         case .duplicateName: return "已存在同名目标组，请使用其他名称。"
         case .missingGroup: return "找不到该目标组。"
-        case .activeMonitor: return "请先点击「暂停全部」或「停止」，再载入目标组。"
+        case .activeMonitor: return "请先暂停监控或停止发现，再载入目标组。"
         case .unreadableStorage: return "本机目标组记录无法读取。请确认重建后再保存。"
         case .storageUnavailable: return "无法访问本机目标组记录，请检查文件及权限。"
         case .storageBusy: return "另一实例正在更新目标组，请稍后重试。"
@@ -38,7 +38,7 @@ enum PingTopTargetGroupError: LocalizedError, Equatable {
 
 struct PingTopTargetGroupStorage {
     static let defaultFile = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("local.dylan.ip-switcher/ping-top-target-groups-v1.json")
+        .appendingPathComponent("\(RunningBuild.storageDirectory)/ping-top-target-groups-v1.json")
     // One group with 16,384 253-byte hostnames takes just over 4 MiB as JSON.
     static let maxBytes = 8 * 1024 * 1024
 
@@ -65,7 +65,15 @@ struct PingTopTargetGroupStorage {
         // An open descriptor keeps the same file even if a writer atomically replaces its path.
         let fd = open(file.path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard fd >= 0 else {
-            if errno == ENOENT { return .groups([]) }
+            if errno == ENOENT {
+                // Trial edits fork the saved groups on first write. Never lock or write the original.
+                if RunningBuild.isLocalTrial && file == Self.defaultFile {
+                    let original = file.deletingLastPathComponent().deletingLastPathComponent()
+                        .appendingPathComponent("local.dylan.ip-switcher/ping-top-target-groups-v1.json")
+                    return try PingTopTargetGroupStorage(file: original).read()
+                }
+                return .groups([])
+            }
             throw PingTopTargetGroupError.storageUnavailable
         }
         defer { close(fd) }

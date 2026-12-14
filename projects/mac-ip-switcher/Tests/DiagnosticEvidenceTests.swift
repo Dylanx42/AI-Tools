@@ -139,6 +139,32 @@ private func testPathEvidence() throws {
 }
 
 @MainActor
+private func testJointTraceCollapse() throws {
+    func missing(_ hop: Int) -> MTRHopItem { MTRHopItem(hop: hop) }
+    let blind = (1...24).map(missing)
+    let original = blind
+    try expectEvidence(JointTraceCollapse.ranges([]).isEmpty, "空路径没有折叠行")
+    try expectEvidence(JointTraceCollapse.ranges(blind) == [0..<24], "连续 24 个星号应合为单行")
+    try expectEvidence(JointTraceCollapse.ranges([missing(1), missing(2)]) == [0..<2], "完整路径均无回应时也折叠短路径")
+    let discovered = MTRHopItem(hop: 2, discoveryRTT: 2.0)
+    try expectEvidence(JointTraceCollapse.ranges([missing(1), discovered, missing(3)]).isEmpty,
+                       "发现阶段取得 RTT 的跳点不能被折叠")
+    try expectEvidence(blind == original, "折叠仅影响展示，不改变路径证据")
+    let timeout = MTRHopItem(hop: 3, ip: "192.0.2.3", stats: RollingPingStats(rtts: [nil, nil]))
+    let reply = MTRHopItem(hop: 7, ip: "192.0.2.7", stats: RollingPingStats(rtts: [2.5]))
+    let hops = [missing(1), missing(2), timeout, missing(4), missing(5), missing(6),
+                reply, missing(8), missing(9), missing(10), missing(11)]
+    let blocks = JointTraceCollapse.ranges(hops)
+    try expectEvidence(blocks == [3..<6, 7..<11], "短段、已知地址和应答跳点保留，两个连续无回应段各自折叠")
+    try expectEvidence(blocks.map { hops[$0].map(\.hop) } == [[4, 5, 6], [8, 9, 10, 11]],
+                       "展开必须保留原始跳号和顺序")
+    let gap = [missing(1), missing(2), missing(5), missing(6), reply]
+    try expectEvidence(JointTraceCollapse.ranges(gap).isEmpty, "跳号缺口不能被补成连续无回应")
+    try expectEvidence(JointTraceCollapse.ranges([timeout, reply]).isEmpty, "已知地址即使 100% 丢包也不能当作星号折叠")
+    print("PASS 综合诊断连续无回应折叠、跳号缺口、短段、已知地址和展开顺序")
+}
+
+@MainActor
 private func testJointEvidence(context: LocalNetworkContext) throws {
     let target = "203.0.113.10"
     let noSample = JointPingSummary(targetIP: target, sent: 0, received: 0, lossPercent: 0,
@@ -309,6 +335,7 @@ func diagnosticEvidenceTests() throws {
                                       primaryIPv4: "192.0.2.12", interfaces: [])
     try testPathEvidence()
     try testNativeTracerouteDiscovery()
+    try testJointTraceCollapse()
     try testJointEvidence(context: context)
     try testMTRSamplingContext(context: context)
     try testJointNmapExitStatus()

@@ -11,7 +11,7 @@
 body{margin:0;color:var(--ink);background:var(--bg);font-size:14px}
 body[data-mode=A]{--bg:#fdfcf9;--paper:#fffefa;--ink:#272725;--sub:#75746e;--line:#e7e5de;--wash:#f4f2ec;--accent:#b95232;--alive:#308367;--hover:#f5f3ee;--tint:#f4e8df;--heavy:#2b2b28;--on:#fff;--grid:#e7e4de}
 body[data-mode=B]{--bg:#f1f4fa;--paper:#fff;--ink:#162344;--sub:#62718e;--line:#e1e6f1;--wash:#f3f6fb;--accent:#2553dd;--alive:#028467;--hover:#f0f5ff;--tint:#e5edff;--heavy:#214ee3;--on:#fff;--grid:#dfe5f0}
-body[data-mode=C]{--bg:#0a1014;--paper:#10191e;--ink:#e8f3f4;--sub:#94a9b2;--line:#26363f;--wash:#15242b;--accent:#61e5cb;--alive:#66e1c4;--hover:#1a2a32;--tint:#193b39;--heavy:#78f1d3;--on:#0c211c;--grid:#23383e;color-scheme:dark}
+
 button,input,select,textarea{font:inherit;letter-spacing:inherit;color:inherit}
 button,select{cursor:pointer}
 button{display:inline-flex;align-items:center;justify-content:center;gap:7px;background:none;border:0;border-radius:8px;white-space:nowrap;padding:7px 10px;line-height:1.35;transition:background .16s,color .16s,box-shadow .16s}
@@ -62,8 +62,7 @@ select option{background:var(--paper);color:var(--ink)}
 #switch b{font-size:13px;font-family:var(--mono)}
 #switch button[aria-pressed=true] b{color:#b74c2c}
 [data-mode=B] #switch button[aria-pressed=true] b{color:#2151df}
-[data-mode=C] #switch button[aria-pressed=true]{background:var(--accent);color:#09221e}
-[data-mode=C] #switch button[aria-pressed=true] b{color:#09221e}
+
 #switch .ic{width:15px;height:15px}
 #toast{position:fixed;z-index:110;bottom:80px;left:50%;transform:translateX(-50%);border-radius:10px;background:var(--ink);box-shadow:0 6px 24px #0002;color:var(--bg);padding:12px 18px;font-size:13px;max-width:90vw}
 #tip{position:fixed;z-index:25;background:#181e24f5;color:#fff;border:1px solid #ffffff27;box-shadow:0 4px 15px #0002;border-radius:10px;padding:10px 13px;font-size:12px;pointer-events:none;line-height:1.85;min-width:156px}
@@ -158,7 +157,6 @@ td .lossval{display:inline-block;width:46px;text-align:right}
 .empty .ic{height:24px;width:24px}
 .empty button{margin-top:5px}
 
-
 .bar{display:flex;align-items:center;gap:17px;min-height:64px;padding:0 var(--pad)}
 .B .bar{background:#101d39;color:white}
 .bar .brand{margin-right:18px}
@@ -170,16 +168,13 @@ td .lossval{display:inline-block;width:46px;text-align:right}
 .B .bar .divider{background:#ffffff2b}
 .B .bar .count{background:#304671;color:#fff}
 .B main{padding:24px var(--pad) 85px;max-width:1790px;margin:auto}
-.hero{display:grid;grid-template-columns:1fr 1fr;gap:32px;color:white;background:linear-gradient(112deg,#143abe 0%,#2156ea 57%,#2768f0 100%);border-radius:17px;position:relative;overflow:hidden;isolation:isolate;padding:24px clamp(20px,2.3vw,46px)}
+.hero{display:grid;grid-template-columns:1fr;gap:32px;color:white;background:linear-gradient(112deg,#143abe 0%,#2156ea 57%,#2768f0 100%);border-radius:17px;position:relative;overflow:hidden;isolation:isolate;padding:24px clamp(20px,2.3vw,46px)}
 .hero .eyebrow{font-size:13px;color:#deebff;font-weight:550}
 .hero h1{margin:9px 0 5px;font-size:clamp(21px,2vw,35px);letter-spacing:-.7px;font-weight:620}
 .hero p{color:#deebff;font-size:13px}
 .hero .cta{background:white;color:#1943c3;font-size:14px;gap:13px;padding:9px 14px;font-weight:620;margin-top:18px}
 .hero .cta:hover{background:#f1faff}
-.matrixSide{align-self:center;min-width:0}
-.matrixSide .space{font-size:12px;color:#f0f5ff;margin-bottom:11px;gap:5px}
-.matrixSide .row{gap:6px}
-.matrixSide canvas{display:block;width:100%;height:125px;cursor:crosshair}
+
 .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:17px 0}
 .cards button{display:flex;justify-content:space-between;align-items:center;text-align:left;padding:16px 18px;border:1px solid var(--line);box-shadow:0 2px 4px #1b335503;border-radius:13px;background:#fff;color:#152746}
 .cards button.active,.cards button:hover{border-color:var(--blue,#215af0);box-shadow:0 0 0 1px var(--blue,#215af0)}
@@ -214,41 +209,6 @@ td .lossval{display:inline-block;width:46px;text-align:right}
 .B .proof b{font-size:15px;color:var(--ink)}
 .B .subnetList .rank.active{color:var(--accent);background:var(--hover)}
 .navLink{font-size:13px}
-.C{min-height:100dvh;background:radial-gradient(ellipse at 38% 39%,#11232b,#0a1217 58%,#090f13)}
-.C .bar{border-bottom:1px solid var(--line);height:66px;background:#0b1217c9;padding-inline:26px}
-.C .bar .brand{color:var(--ink)}
-.C .bar .title,.C .bar .time,.C .bar button{font-size:13px}
-.C .bar .primary{border-radius:6px}
-.C .bar .title{color:var(--accent)}
-.C .bar .search{background:#0b1419;border-radius:6px;height:33px;width:clamp(150px,14vw,240px)}
-.cWork{display:grid;grid-template-columns:1fr clamp(300px,25vw,398px);min-height:calc(100dvh - 66px)}
-.cOrbit{padding:21px 25px 0;min-width:0;position:relative;background-image:radial-gradient(#5375802a .7px,transparent .8px);background-size:21px 21px}
-.cOrbit .pills{background:#0b1318;border:1px solid var(--line);gap:3px}
-.C .pills button{font-family:inherit;padding:6px 13px}
-.C .pills button.active{background:var(--tint);color:var(--accent)}
-.cOrbit h1{font-size:20px;font-weight:600;letter-spacing:.2px}
-.C .select{background:#0c171c;border-radius:6px;padding:8px 11px}
-.C .criteria{margin-bottom:0}
-#space{width:100%;height:calc(100dvh - 205px);min-height:475px;max-height:1250px;display:block;cursor:crosshair;touch-action:none}
-.cFoot{display:flex;gap:18px;justify-content:space-between;align-items:center;color:var(--sub);padding:10px 0 18px;font-size:12px;flex-wrap:wrap;border-top:1px solid var(--line)}
-.cFoot .scale{display:inline-block;height:6px;width:100px;background:linear-gradient(90deg,#50d6c4,#7aaff3,#ab8afc,#f2bc75);border-radius:1px}
-.inspectC{background:#0e171c;border-left:1px solid var(--line);padding:25px clamp(19px,2vw,33px) 98px}
-.inspectC .mono{font-family:var(--mono)}
-.inspectC .bigip{font:530 clamp(20px,1.75vw,30px)/1.4 var(--mono);letter-spacing:-1.2px}
-.inspectC .heroVal{display:flex;align-items:baseline;gap:10px;color:var(--accent);margin:8px 0}
-.heroVal b{font-weight:460;font-size:clamp(36px,3.4vw,62px);letter-spacing:-2px;line-height:1.14}
-.inspectC .tag{font-size:12px}
-.inspectC .data{display:grid;grid-template-columns:1fr 1fr;gap:18px;padding:17px 0 22px;border-block:1px solid var(--line);margin:20px 0}
-.inspectC .data b{font-family:var(--mono);font-size:16px;font-weight:500;display:block;margin-top:5px;letter-spacing:-.4px}
-.inspectC .split .lined{padding:8px 9px}
-.inspectC .split{display:flex;gap:8px;margin:17px 0 25px}
-.C button.lined{border-color:#31454f}
-.inspectC .rankIP{justify-content:space-between;width:100%;padding:9px 6px;font:12px var(--mono);border-radius:4px}
-.inspectC .rankIP.active{color:var(--accent);background:var(--tint)}
-.C .time{color:#b8c8cf}
-.epoch{display:grid;grid-template-columns:1fr 1fr;gap:7px;margin:10px 0 0}
-.epoch button{font-family:var(--mono);font-size:12px;padding:8px;border:1px solid var(--line);border-radius:6px;color:var(--sub)}
-.epoch button.active{border-color:var(--accent);color:var(--accent);background:var(--tint)}
 .backdrop{display:grid;place-items:center;position:fixed;inset:0;z-index:60;background:#0b101c4a;backdrop-filter:blur(4px);padding:18px}
 .panel{background:var(--paper);width:min(475px,100%);max-height:90dvh;border:1px solid var(--line);border-radius:18px;box-shadow:0 20px 80px #06091132;padding:23px;overflow:auto}
 .panel.wide{width:min(890px,100%)}
@@ -286,17 +246,17 @@ button.danger{color:#ca5237}
  .bar{gap:10px}.bar .brand{margin-right:4px}.mainA{padding-left:24px;padding-right:24px}.B th,.B td{padding-inline:7px}
  .B .work{grid-template-columns:minmax(0,1fr) 235px}.B .subnetList{padding-inline:13px}.B .tableTop{padding:14px}.B .bar .title{display:none}.B .bar .divider{display:none}
  .cards button{padding:14px 12px}.cards{gap:10px}.hero{gap:22px}.shell{grid-template-columns:207px minmax(0,1fr)}.side{padding-inline:12px}
- .C .bar{gap:10px;padding-inline:20px}.C .bar .title,.C .bar .divider,.C .bar .time{display:none}
- .C .cOrbit{padding-inline:18px}.C .cFoot{gap:10px}.compactHide{display:none}
+
+.compactHide{display:none}
  .headtext{flex-wrap:wrap;gap:3px}.headtext .time{margin-left:6px}
 }
 @media(max-width:955px){
  .shell{display:block}.side{display:none}.mobileOnly{display:inline-flex}.mainA{padding-top:20px}.kpis{margin:24px 0}
  .B .work{display:flex;flex-direction:column}.B .block{width:100%}.B .subnetList{display:grid;grid-template-columns:1fr 1fr;gap:4px 18px}.subnetList>h2,.subnetList>p,.subnetList .proof{grid-column:1/-1}
- .B .bar .brand,.C .bar .brand{margin:0}.bar{gap:7px}.B .bar .navLink span:not(.count),.C .bar .navLink span:not(.count){display:none}
- .cards .symbol{height:30px;width:30px}.cards .symbol .ic{width:17px;height:17px}.B .hero{grid-template-columns:1fr 41%;gap:17px}
- .cWork{grid-template-columns:1fr 264px}.cOrbit .space{flex-wrap:wrap}.inspectC{padding-inline:15px}.C .cFoot{font-size:11px}.C .bar .brand{font-size:16px}
- .B .search{width:175px}.inspectC .rankIP{font-size:11px}.cOrbit .pills button{padding:5px 9px}
+ .B .bar .brand{margin:0}.bar{gap:7px}.B .bar .navLink span:not(.count){display:none}
+ .cards .symbol{height:30px;width:30px}.cards .symbol .ic{width:17px;height:17px}.B .hero{grid-template-columns:1fr;gap:17px}
+
+ .B .search{width:175px}
  .tableTop{flex-wrap:wrap}.mainA .kpi{padding-left:17px}.mainA .kpi:first-child{padding:0}
 }
 @media(max-width:735px){
@@ -304,20 +264,18 @@ button.danger{color:#ca5237}
  h1{font-size:24px}.topA .actions{gap:5px}.topA .actions button{padding:7px 10px;height:34px}.topA .actions button span{display:none}
  .kpi .metric{font-size:22px}.kpi .metric span{font-size:12px}.kpi .row{font-size:12px}.chartbox{padding:13px}.chartbox .space{flex-wrap:wrap}.chartbox .legend{gap:10px}
  .bar{min-height:56px;padding:0 13px;gap:7px}.bar .navLink{padding:7px}.bar .brand{font-size:15px}.B .bar .time{display:none}
- .B .hero{grid-template-columns:1fr;gap:14px;padding:17px 18px}.hero .cta{margin-top:10px}.hero .matrixSide canvas{height:90px}.hero h1{font-size:24px}.hero p{font-size:12px}
+ .B .hero{grid-template-columns:1fr;gap:14px;padding:17px 18px}.hero .cta{margin-top:10px}.hero h1{font-size:24px}.hero p{font-size:12px}
  .B main{padding-top:15px;padding-bottom:130px}.cards{grid-template-columns:1fr 1fr}.cards button{padding:12px}.cards strong{font-size:22px}.cards{margin:12px 0}.B .tableTop{gap:12px;padding:13px}.B .tableTop h2{max-width:56vw}
  .tableTop{gap:10px;margin-top:20px}.tableTop .controls{flex:1 0 100%;flex-wrap:wrap;gap:6px}.tableTop .search{flex:1;height:34px}
- .cWork{display:block}.C .bar{min-height:0;height:auto;padding:12px;flex-wrap:wrap;gap:5px}.C .bar .search{order:6;width:100%;margin-top:5px}
- #space{height:65dvh;min-height:380px;max-height:610px}.C .cOrbit{padding:16px 12px 0}.C .cFoot{justify-content:center;gap:11px;padding:10px 0 14px}.cOrbit h1{font-size:17px}
- .inspectC{padding:20px 20px 130px;border:0;border-top:1px solid var(--line)}.inspectC .heroVal{margin:7px 0}.inspectC .data{grid-template-columns:1fr 1fr 1fr}
+
  #switch{right:12px;bottom:12px;border-radius:14px;padding:4px}#switch button{font-size:12px;height:34px;padding:0 10px;gap:5px}
  .compareStrip{bottom:65px;left:auto;right:12px}.panel{padding:18px;border-radius:13px}.compareStrip .pickedIp{display:none}.backdrop{padding:10px}
- .actions .mobileOnly{display:inline-flex}.C .bar .primary{font-size:12px;padding:7px 10px}.B .bar .brand,.C .bar .brand{gap:6px}.C .bar .divider{display:none}
+ .actions .mobileOnly{display:inline-flex}.B .bar .brand{gap:6px}
 }
 @media(max-width:540px){
  .kpis{grid-template-columns:1fr 1fr;gap:18px 0}.kpis .kpi:nth-child(3){border-left:0;padding-left:0}.kpi .metric{margin-top:5px;font-size:25px}.kpi .metric span{font-size:13px}.chartbox .legend{order:3;flex-basis:100%}.chartbox .space{gap:8px}
- .sideHide{display:none}.B .bar .title{display:none}.B .hero h1{font-size:21px}.B .subnetList{display:block}.C .bar .navLink{padding:5px}
- .C .bar .navLink .count{display:none}.C .inspectC .data{grid-template-columns:1fr 1fr}.B .bar .mark,.C .bar .mark{gap:2px}.mark i{width:3px}
+ .sideHide{display:none}.B .bar .title{display:none}.B .hero h1{font-size:21px}.B .subnetList{display:block}
+.B .bar .mark{gap:2px}.mark i{width:3px}
  .chartbox h2{font-size:14px}.pills button{padding:5px 8px}.topA .actions{gap:4px}.topA .actions button{padding:7px 8px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
@@ -335,17 +293,13 @@ button.danger{color:#ca5237}
 .mainA .kpis{margin:22px 0 23px}
 .B .gate{padding:9px 12px;background:var(--paper);border:1px solid var(--line);border-radius:12px;margin:0 0 14px}
 .B .gateTabs .active{background:var(--heavy);color:var(--on)}
-.C .gate{align-items:center;margin-top:13px}
-.C .gateTabs button{font-size:12px;padding:6px 8px}
-.C .gateTools button{font-size:12px}
-.C .gateTabs .active{background:var(--tint);color:var(--accent)}
-.C #space{height:calc(100dvh - 245px)}
+
 .cellDelta{display:inline-flex;gap:4px;font-size:12px;color:var(--sub)}
 [data-mode=B] td .statusonly{display:inline-flex;gap:4px}
-[data-mode=C] .gateTabs .active[data-v=review]{background:#432e18;color:#f2bc75}
+
 @media(max-width:1080px){.gateTabs button,.gateTools button{font-size:12px;padding:6px 8px}.gateTabs .ic{display:none}.gateTabs{gap:1px}}
-@media(max-width:735px){.gate{gap:4px}.mainA .gate{padding-bottom:6px;margin-top:13px}.gateTabs{width:100%;justify-content:space-between}.gateTabs button{padding:6px}.gateTools{margin-left:auto}.C #space{height:61dvh}.C .gateTabs button{padding:5px}.C .gate{margin-top:8px}}
-@media(max-width:475px){.gateTabs button,.C .gateTabs button{flex-direction:column;gap:2px;flex:1;padding-inline:4px;min-width:0;font-size:11.5px}.gateTabs button span{font-size:14px;font-weight:580}.B .gate{padding:7px 5px}.mainA .kpis{margin-top:15px}.C .gateTabs button span{font-size:13px}.gateTools button{padding-block:4px}.gateTabs button.active .ic{display:none}}
+@media(max-width:735px){.gate{gap:4px}.mainA .gate{padding-bottom:6px;margin-top:13px}.gateTabs{width:100%;justify-content:space-between}.gateTabs button{padding:6px}.gateTools{margin-left:auto}}
+@media(max-width:475px){.gateTabs button{flex-direction:column;gap:2px;flex:1;padding-inline:4px;min-width:0;font-size:11.5px}.gateTabs button span{font-size:14px;font-weight:580}.B .gate{padding:7px 5px}.mainA .kpis{margin-top:15px}.gateTools button{padding-block:4px}.gateTabs button.active .ic{display:none}}
 </style>
 <style>
 .dense .kpis,.dense .chartbox{display:none}
@@ -363,16 +317,16 @@ button.danger{color:#ca5237}
 #tableBlock .tablewrap{scroll-padding-top:40px}
 #switch{transition:opacity .2s}
 .gateTools .copyUp{white-space:nowrap}
-@media(min-width:956px) and (max-width:1230px){.mainA .gateTabs button{font-size:12px;padding:6px 8px}.mainA .gateTabs .ic,.C .gateTabs .ic{display:none}.gateTools .copyUp{font-size:12px;padding-inline:6px}}
+@media(min-width:956px) and (max-width:1230px){.mainA .gateTabs button{font-size:12px;padding:6px 8px}.mainA .gateTabs .ic{display:none}.gateTools .copyUp{font-size:12px;padding-inline:6px}}
 @media(max-height:640px) and (min-width:540px){
  .mainA .gate{flex-wrap:nowrap;margin-top:10px;padding-bottom:8px}.gateTools .copyUp{font-size:11px;padding-inline:4px}.gateTools .ic{height:13px;width:13px}
- .mainA .gateTabs button,.B .gateTabs button,.C .gateTabs button{font-size:11.5px;padding:6px 5px}
- .tableTop .controls{flex:0 1 auto}.B .bar,.C .bar{min-height:45px;flex-wrap:nowrap}.C .bar .search{order:0;width:140px;margin:0}
- .B .hero{grid-template-columns:1fr 40%;gap:10px;padding:14px}.B .hero h1{font-size:17px;margin-top:4px}.B .eyebrow,.hero p,.matrixSide .space{font-size:11px}
+ .mainA .gateTabs button,.B .gateTabs button{font-size:11.5px;padding:6px 5px}
+ .tableTop .controls{flex:0 1 auto}.B .bar{min-height:45px;flex-wrap:nowrap}
+ .B .hero{grid-template-columns:1fr;gap:10px;padding:14px}.B .hero h1{font-size:17px;margin-top:4px}.B .eyebrow,.hero p{font-size:11px}
  .B .hero .cta{font-size:12px;padding:6px 9px;margin:6px 0 0}.B .cards{grid-template-columns:repeat(4,1fr);gap:8px;margin-block:10px}.B .cards button{padding:9px 11px}.cards strong{font-size:18px}.cards .cap{font-size:11px}.cards .symbol{width:24px;height:24px}.B .tableTop{padding:9px}.B .gate{margin-bottom:9px}
- .C #space{height:calc(100dvh - 187px);min-height:270px}.C .cOrbit{padding-top:10px}.C .gate{margin-top:7px}.C .cFoot{justify-content:flex-start;width:70%}
+
 }
-@media(max-width:540px){.C #space{min-height:300px;height:clamp(300px,50dvh,415px)}.bar .brand{font-size:14px}.C .bar button.primary{padding-inline:9px}.C .bar button.navLink{padding:4px}.compareStrip{max-width:calc(100% - 24px)}}
+@media(max-width:540px){.bar .brand{font-size:14px}.compareStrip{max-width:calc(100% - 24px)}}
 </style>
 <style>
 .brand img{display:block;width:33px;height:33px;flex-shrink:0}
@@ -386,7 +340,7 @@ button.brand:focus-visible{outline-color:currentColor}
 .iconsList img{width:44px;height:44px}
 .iconsList button:hover,.iconsList button.active{border-color:var(--accent);background:var(--tint);color:var(--accent)}
 .warning{color:#c6752b}
-.C .warning{color:#fdc38e}
+
 .panel a{color:var(--accent);text-decoration:underline}
 .panel input[hidden]{display:none}.panel input[type=checkbox]{width:auto;vertical-align:middle;margin-right:8px}.panel .continuity{line-height:1.7}
 .panel input[type=file]{font-size:13px}
@@ -395,24 +349,24 @@ button.brand:focus-visible{outline-color:currentColor}
 #switch .switchAction img{width:23px;height:23px}
 #switch .switchSpace{width:1px;height:17px;background:#ffffff29;margin-inline:1px}
 .gate .copyUp{font-size:12px;padding-inline:7px}
-.cFoot>*{white-space:nowrap}
+
 .side .importBtn{color:var(--accent)}
 .clockline{display:flex;align-items:center;gap:6px}
 input[hidden]{display:none!important}
-.B .bar .title,.C .bar .title{white-space:nowrap}
+.B .bar .title{white-space:nowrap}
 @media(max-width:1100px){
- .C .bar .time{display:none}
+
  .side button.brand{gap:6px;font-size:16px}
 }
-@media(max-width:740px){button.brand{font-size:14px;gap:5px}.brand .ic{display:none}.brand img{width:27px;height:27px}.C .bar .brand{font-size:14px}.B .bar .navLink,.C .bar .navLink{padding:6px}
- #switch .switchAction{height:33px;padding-inline:8px}.C .bar .primary,.B .bar .primary{padding:8px}
+@media(max-width:740px){button.brand{font-size:14px;gap:5px}.brand .ic{display:none}.brand img{width:27px;height:27px}.B .bar .navLink{padding:6px}
+ #switch .switchAction{height:33px;padding-inline:8px}.B .bar .primary{padding:8px}
 }
-@media(max-width:540px){.B .bar,.C .bar{gap:3px}.B .bar button.primary .ic,.C .bar button.primary .ic{display:none}.C .bar .brand,.B .bar .brand{gap:4px;font-size:14px}
+@media(max-width:540px){.B .bar{gap:3px}.B .bar button.primary .ic{display:none}.B .bar .brand{gap:4px;font-size:14px}
  #switch button{padding:0 9px;gap:5px}.tableTop .controls{gap:6px}.bar .count{display:none}
- .C .bar .brand span,.B .bar .brand span{letter-spacing:-.8px}
+.B .bar .brand span{letter-spacing:-.8px}
  .mainA .actions{gap:4px}.mainA .actions button{padding:7px}
 }
-@media(max-width:374px){.B .bar button.brand span,.C .bar button.brand span{display:none}#switch .switchAction{padding-inline:5px}.headtext h1{font-size:20px}.mainA .actions button{padding:5px}.mainA .topA{flex-wrap:wrap}}
+@media(max-width:374px){.B .bar button.brand span{display:none}#switch .switchAction{padding-inline:5px}.headtext h1{font-size:20px}.mainA .actions button{padding:5px}.mainA .topA{flex-wrap:wrap}}
 </style>
 
 <style>
@@ -423,7 +377,7 @@ input[hidden]{display:none!important}
  .topA .actions button{padding-inline:6px}
  .topA .actions{gap:4px}
  .mainA .tableTop .controls{flex-wrap:wrap}
- .B .bar,.C .bar{flex-wrap:wrap}
+ .B .bar{flex-wrap:wrap}
 }
 @media(max-width:360px){.mainA .kpi .metric{font-size:21px}.topA .actions button .ic{width:15px}.topA .actions .primary{font-size:11px}.topA .actions .primary .ic{display:none}}
 </style>
@@ -547,12 +501,12 @@ function importPanel(){
 }
 
 
-const modes=[['A','极简','极简克制流'],['B','聚焦','高转化信息流'],['C','星图','颠覆性交互流']];
+const modes=[['A','极简','极简克制流'],['B','聚焦','高转化信息流']];
 const metrics={2:'最近延迟',3:'平均延迟',5:'峰值延迟',6:'抖动',7:'丢包率',8:'区间丢包'};
 const filters={all:'全部目标',hot:'最近 ≥ 50 ms',loss:'丢包 ≥ 1.5%',peak:'峰值 ≥ 600 ms'};
 const filterCols={all:2,hot:2,loss:7,peak:5};
 const state={mode:'A',dense:window.innerHeight<640,gate:'all',idx:1,metric:2,query:'',group:null,filter:'all',subset:null,sort:2,dir:-1,page:0,chosen:[],focus:null};
-let modal='',visible=[],pageSize=state.dense?50:25,plotData=null,pointList=[],ringLabels=[],canvasSize={},rubber=null,hoverIp=null,toastTimer,drawHandle;
+let modal='',visible=[],pageSize=state.dense?50:25,plotData=null,hoverIp=null,toastTimer,drawHandle;
 const get=(r,k,idx=state.idx)=>k===8?(delta[r.i].sent?delta[r.i].lost:null):r.vals[idx][k];
 const unit=k=>k===7?'%':'ms';
 const num=(r,k,idx=state.idx)=>get(r,k,idx)==null?'—':get(r,k,idx).toFixed(k===7?1:2);
@@ -622,7 +576,7 @@ function sumAt(rows,i){return rows.reduce((n,r)=>n+get(r,0,i),0)}
 function termText(html){
  if(single)html=html.replaceAll('区间零丢包','累计零丢包').replaceAll('区间丢包','累计丢包').replaceAll('两次快照之间','累计').replaceAll('两次快照间','累计');
  if(atlas){
-   html=html.replaceAll('同网段','同组探针').replaceAll('网段分布','探针分布').replaceAll('全部网段','全部探针').replaceAll('网段星图','探针星图').replaceAll('网段','探针组').replaceAll('目标 IP','探针 ID').replaceAll('连通 IP','连通 ID').replaceAll('复制 IP','复制 ID').replaceAll('全部 IP','全部 ID').replaceAll('粘贴 IP','粘贴 ID').replaceAll('搜索 IP','搜索 ID').replaceAll('未匹配 IP','未匹配 ID').replaceAll('网络环境','测量来源');
+   html=html.replaceAll('同网段','同组探针').replaceAll('网段分布','探针分布').replaceAll('全部网段','全部探针').replaceAll('网段','探针组').replaceAll('目标 IP','探针 ID').replaceAll('连通 IP','连通 ID').replaceAll('复制 IP','复制 ID').replaceAll('全部 IP','全部 ID').replaceAll('粘贴 IP','粘贴 ID').replaceAll('搜索 IP','搜索 ID').replaceAll('未匹配 IP','未匹配 ID').replaceAll('网络环境','测量来源');
  }
  return html;
 }
@@ -639,7 +593,6 @@ function statusHelp(){
  <div class="field"><b>待复核</b><p class="hint" style="margin-top:6px">末次快照的状态异常、未测或暂停，或者上述时段内有丢包或缺少采样。「待复核」和「只看连通」可能重叠。</p></div>
  <footer>${btn('gate','只看连通','primary','','data-v="up"')}${btn('gate','查看零丢包','lined','','data-v="clean"')}</footer>`;
 }
-function matrixGroup(name){return atlas?name:name.split('.').slice(0,3).join('.')}
 function verifyFileTypes(list){
  return !!list.length&&list.every(f=>/\.json$/i.test(f.name))
 }
@@ -672,7 +625,7 @@ function search(){return `<label class="search">${ic('Search','mini')}<span ${st
 function nav(action,icon,name,badge=''){return btn(action,ic(icon)+`<span>${name}</span>`+badge,'navLink',name)}
 function topNav(){
  const countBadge=state.chosen.length?`<span class="count">${state.chosen.length}</span>`:'';
- return `<header class="bar">${brand()}<span class="divider"></span><span class="title">批量 Ping</span>${timeControl()}<div class="grow"></div>${state.mode==='C'?search():''}<div class="row" style="gap:2px">${nav('network','Network','网络环境')}${nav('groups','Folders','目标组')}${nav('compare','Columns2','对比',countBadge)}${nav('paste','ClipboardPaste','粘贴 IP')}</div>${btn('export',ic('Download')+'导出','primary','导出当前结果')}</header>`;
+ return `<header class="bar">${brand()}<span class="divider"></span><span class="title">批量 Ping</span>${timeControl()}<div class="grow"></div><div class="row" style="gap:2px">${nav('network','Network','网络环境')}${nav('groups','Folders','目标组')}${nav('compare','Columns2','对比',countBadge)}${nav('paste','ClipboardPaste','粘贴 IP')}</div>${btn('export',ic('Download')+'导出','primary','导出当前结果')}</header>`;
 }
 function sidebar(){
  const link=(action,icon,text,n,active=false,extra='')=>btn(action,ic(icon)+`<span class="linkText">${esc(text)}</span>${n!=null?`<span class="num">${n}</span>`:''}`,active?'active':'',text,extra);
@@ -746,7 +699,7 @@ function viewB(){
  const stat=totals(visible);
  return `<div class="B">${topNav()}<main><section class="hero">
  <div><div class="row eyebrow">${ic('ScanLine')}${priority==='all'?'采样概览':'优先复核'}　·　${pool.length} 台实测</div><h1>${highlight}</h1><p>${note}</p>${count(pool,priority)?btn('focusFilter','查看这 '+count(pool,priority)+' 台'+ic('ArrowRight'),'cta','',`data-v="${priority}"`):''}</div>
- <div class="matrixSide"><div class="space"><b>目标矩阵</b><span class="row"><i class="dot" style="color:#ffcf72"></i>${filters[priority]}　·　每格 1 台</span></div><canvas id="matrix" aria-label="全部目标与待复核主机矩阵" data-f="${priority}"></canvas></div></section>
+ </section>
  <div class="cards">${cards.map(([k,name,n,icon,color,bg])=>btn('filter',`<div><span class="cap">${name}</span><strong>${n}</strong></div><span class="symbol">${ic(icon)}</span>`,state.filter===k?'active':'',name,`data-v="${k}" style="--blue:${color};--light:${bg}" aria-pressed="${state.filter===k}"`)).join('')}</div>
  ${chips()}${gatebar()}<div class="work">${table()}<aside class="block subnetList"><h2>网段分布</h2><p>${filters[priority]}　·　命中 / 总数</p>
  ${order.map(({g,n,total})=>btn('scope',`<span><b class="mono">${g.name}</b><span><strong class="accent">${n}</strong> / ${total}</span></span><span class="track"><i style="width:${n/total*100}%"></i></span>`,`rank ${state.group===g?'active':''}`,'',`data-v="n${scopes.indexOf(g)}"`)).join('')}
@@ -883,27 +836,6 @@ function toast(message){
 function hideTip(){hoverIp=null;$('#tip').hidden=true}
 
 
-function rightInfo(ip){
- const r=hosts.get(ip);
- if(!r||!visible.length)return empty();
- const k=state.metric;
- return `<div class="space small"><span class="muted row">${ic('Crosshair','mini')}当前目标</span>${badge(r)}</div>
- <div class="space" style="margin:14px 0 5px"><b class="bigip">${ip}</b>${btn('copyIP',ic('Copy'),'icon','复制 IP',`data-v="${ip}"`)}</div>
- ${btn('scope',r.group+ic('ArrowUpRight','mini'),'tag mono','查看同网段',`data-v="n${groupNets.indexOf(r.group)}"`)}
- <div class="small muted" style="margin-top:23px">${metrics[k]} · ${clock[state.idx]}</div>
- <div class="heroVal mono"><b>${num(r,k)}</b>${unit(k)}</div>
- <div class="epoch">${epochs.map(i=>btn('time',clock[i],state.idx===i?'active':'','切换到 '+clock[i],`data-v="${i}"`)).join('')}</div>
- <div class="data">${[2,3,5,6,7,0].map(n=>`<div><small>${metrics[n]||'发送包数'}</small><b>${n?value(r,n):fmt(get(r,0))}</b></div>`).join('')}</div>
- <div class="split">${btn('pick',ic(selected(ip)?'Check':'Plus')+(selected(ip)?'移出对比':'加入对比'),'primary grow','',`data-v="${ip}"`)}${btn('detail','查看详情','lined','',`data-v="${ip}"`)}</div>
- <div class="space" style="margin-bottom:9px"><h3>${metrics[k]}最高</h3><small>${Math.min(5,visible.length)} 台</small></div>
- ${by(visible,k,-1).slice(0,5).map(x=>btn('focus',`<span>${x.ip}</span><span>${value(x,k)}</span>`,`rankIP ${x.ip===ip?'active':''}`,'',`data-v="${x.ip}"`)).join('')}`;
-}
-function viewC(){
- return `<div class="C">${topNav()}<main class="cWork"><section class="cOrbit"><div class="space wrap"><h1>网段星图</h1><div class="row wrap">${pills()}${groupSelect()}${btn('save',ic('FolderPlus'),'lined','将当前范围存为组',visible.length?'':'disabled')}</div></div>
- ${gatebar()}${chips()}<canvas id="space" aria-label="按网段排列的目标星图，点选主机或拖动框选范围"></canvas>
- <div class="cFoot"><div class="row" id="scale"></div><div class="row">${ic('BoxSelect','mini')}拖动框选　·　点网段聚焦</div>${btn('reset',ic('Scan','mini')+'显示全部','small')}</div></section>
- <aside class="inspectC">${rightInfo(state.focus)}</aside></main></div>`;
-}
 function scopeSignature(){return JSON.stringify([state.mode,state.query,state.filter,state.gate,state.group?.name,state.subset?.name,state.idx,state.sort,state.dir])}
 function sync(){
  visible=by(baseRows().filter(r=>passes(r,state.filter)&&passesGate(r,state.gate)),state.sort,state.dir);
@@ -911,12 +843,12 @@ function sync(){
  state.page=Math.min(state.page,Math.max(0,Math.ceil(visible.length/pageSize)-1));
 }
 function render(){
- pointList=[];ringLabels=[];plotData=null;
+ plotData=null;
  const tableScroll=$('#tableBlock .tablewrap');
  const keep=tableScroll&&+tableScroll.dataset.page===state.page&&tableScroll.dataset.scope===scopeSignature();
  const y=keep?tableScroll.scrollTop:0,x=keep?tableScroll.scrollLeft:0;
  sync(); hideTip();document.body.dataset.mode=state.mode;
- $('#app').innerHTML=termText(state.mode==='A'?viewA():state.mode==='B'?viewB():viewC());
+ $('#app').innerHTML=termText(state.mode==='B'?viewB():viewA());
  const newTable=$('#tableBlock .tablewrap');
  if(newTable){newTable.dataset.page=state.page;newTable.dataset.scope=scopeSignature();newTable.scrollTop=y;newTable.scrollLeft=x}
  $('#switch').innerHTML=modes.map(([id,name,desc],i)=>btn('mode',`<b>${id}</b>${name}`,'',`${desc} · ⌥${i+1}`,`data-v="${id}" aria-pressed="${id===state.mode}"`)).join('');
@@ -929,7 +861,7 @@ function render(){
 }
 function requestDraw(){cancelAnimationFrame(drawHandle);drawHandle=requestAnimationFrame(draw)}
 function draw(){
- pointList=[];ringLabels=[];plotData=null;
+ plotData=null;
  const cv=$('canvas');if(!cv||cv.offsetWidth===0)return;
  const box=cv.getBoundingClientRect(),w=box.width,h=box.height,dpr=Math.min(window.devicePixelRatio||1,3);
  if(!w||!h)return;
@@ -938,12 +870,9 @@ function draw(){
  ctx.scale(dpr,dpr);
  ctx.textBaseline='middle';
  ctx.font='11px -apple-system,BlinkMacSystemFont,sans-serif';
- canvasSize={w,h};
- if(!visible.length&&!(cv.id==='matrix'&&baseRows().length)){ctx.textAlign='center';ctx.fillStyle=state.mode==='B'?'#fff':'#88949a';ctx.fillText('当前筛选没有匹配的主机',w/2,h/2);if($('#scale'))$('#scale').textContent='';return}
+ if(!visible.length){ctx.textAlign='center';ctx.fillStyle='#88949a';ctx.fillText('当前筛选没有匹配的主机',w/2,h/2);return}
  const ordered=[...visible].sort((a,b)=>a.i-b.i);
  if(cv.id==='plot')drawChart(ctx,w,h,ordered);
- if(cv.id==='matrix')drawMatrix(ctx,w,h,cv.dataset.f);
- if(cv.id==='space')drawSpace(ctx,w,h,ordered);
 }
 function drawChart(ctx,w,h,rows){
  const k=state.metric,left=35,right=w-6,top=12,bottom=h-23;
@@ -987,110 +916,6 @@ function drawChart(ctx,w,h,rows){
  }
  plotData={left,right,rows};
 }
-function drawMatrix(ctx,w,h,priority){
- const rows=baseRows().filter(r=>passesGate(r,state.gate));
- if(!rows.length)return;
- const cols=Math.max(1,Math.ceil(Math.sqrt(rows.length*w/h))),lines=Math.ceil(rows.length/cols);
- const cw=w/cols,ch=h/lines;
- pointList=[];
- rows.forEach((r,i)=>{
-  const x=(i%cols+.5)*cw,y=(Math.floor(i/cols)+.5)*ch;
-  const size=Math.min(23,Math.min(cw,ch)*.75);
-  ctx.fillStyle=passes(r,priority)?'#ffcf72':!passes(r,state.filter)||!passesGate(r,state.gate)?'#ffffff2d':'#b9deffab';
-  ctx.beginPath();ctx.roundRect(x-size/2,y-size/2,size,size,Math.min(2,size/4));ctx.fill();
-  if(r.ip===hoverIp||selected(r.ip)){ctx.strokeStyle='#fff';ctx.lineWidth=1.5;ctx.stroke()}
-  pointList.push({x,y,r,hit:Math.max(cw,ch)*.65});
- });
-}
-const TAU=Math.PI*2;
-function colorScale(t){
- const palette=[[80,214,196],[122,175,243],[171,138,252],[242,188,117]];
- const pos=Math.min(2.999,Math.max(0,t*3)),i=Math.floor(pos),f=pos-i;
- return 'rgb('+palette[i].map((v,j)=>Math.round(v+(palette[i+1][j]-v)*f)).join(',')+')';
-}
-function drawSpace(ctx,w,h,rows){
- const k=state.metric;
- const clustered=new Map();
- for(const row of rows){
-   if(!clustered.has(row.group))clustered.set(row.group,[]);
-   clustered.get(row.group).push(row);
- }
- const nets=scopes.filter(g=>clustered.has(g.name)).map(g=>({g,rows:clustered.get(g.name)}));
- const nums=rows.map(r=>get(r,k)).filter(Number.isFinite),lo=nums.length?Math.min(...nums):0,hi=nums.length?Math.max(...nums):0,range=hi-lo||1;
- const small=w<530;
- const cx=w/2,cy=h/2,R=Math.min(w*(small?.305:.342),h*.394),inner=R*.405;
- const point=(a,r)=>({x:cx+Math.cos(a)*r,y:cy+Math.sin(a)*r});
- const line=(a,b,color,weight=1)=>{ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.lineWidth=weight;ctx.strokeStyle=color;ctx.stroke()};
- const arc=(r,a,b,color,weight=1)=>{ctx.beginPath();ctx.arc(cx,cy,r,a,b);ctx.strokeStyle=color;ctx.lineWidth=weight;ctx.stroke()};
- const circle=(x,y,r,color)=>{ctx.beginPath();ctx.arc(x,y,r,0,TAU);ctx.fillStyle=color;ctx.fill()};
- const label=(s,x,y,size,color,align='center',weight=440,font='Menlo,monospace')=>{ctx.font=`${weight} ${size}px ${font}`;ctx.fillStyle=color;ctx.textAlign=align;ctx.fillText(s,x,y)};
- let back=ctx.createRadialGradient(cx,cy,inner*.6,cx,cy,R*1.18);
- back.addColorStop(0,'#0f1b21');back.addColorStop(.5,'#15323a77');back.addColorStop(1,'#0e202500');
- circle(cx,cy,R*1.18,back);
- for(let m=0;m<5;m++){ctx.setLineDash(m===0?[]:[1,4]);arc(inner+m*(R-inner)/4,0,TAU,'#39616b',.8)}
- ctx.setLineDash([]);
- for(let j=0;j<180;j++){const a=j*TAU/180;line(point(a,R*1.01),point(a,R*(j%5?1.021:1.042)),j%5?'#37505a':'#537583',.9)}
- let angle=-Math.PI/2+.02;
- const gap=Math.min(.042,1/nets.length),portion=TAU-nets.length*gap,extra=nets.length===1?0:Math.min(.115,1.6/nets.length);
- pointList=[];ringLabels=[];
- for(const {g,rows:members} of nets){
-  const width=extra+(portion-extra*nets.length)*members.length/rows.length;
-  const mid=angle+width/2;
-  const groupColor=(hoverIp&&net(hoverIp)===g.name)||g.name===net(state.focus||'')?'#74dfcd':'#426a72';
-  arc(R,angle,angle+width,groupColor,1.3);
-  arc(inner,angle,angle+width,groupColor,1);
-  line(point(angle,inner+6),point(angle,R-4),'#345059',.6);
-  const anchor=point(mid,R*1.04);
-  ringLabels.push({g,anchor,mid,x:anchor.x,y:anchor.y,side:Math.cos(mid)>0?1:-1});
-  members.sort((a,b)=>ipNum(a.ip)-ipNum(b.ip)).forEach((r,i)=>{
-    const a=angle+width*(i+.5)/members.length,t=get(r,k)==null?0:(get(r,k)-lo)/range;
-    const radial=inner+R*.075+Math.sqrt(t)*R*.455;
-    const end=point(a,radial),start=point(a,inner+3),color=get(r,k)==null?`#667583`:colorScale(t);
-    const on=[state.focus,hoverIp].includes(r.ip)||selected(r.ip);
-    ctx.globalAlpha=on?.98:.64;
-    line(start,end,color,on?2:Math.min(2.4,R*width/members.length*.47));
-    ctx.globalAlpha=1;
-    if(on||t>.65){ctx.shadowBlur=10;ctx.shadowColor=color}
-    circle(end.x,end.y,on?4.3:Math.min(3,Math.max(1.1,R*width/members.length*.34)),color);
-    ctx.shadowBlur=0;
-    if(on){ctx.beginPath();ctx.arc(end.x,end.y,7,0,TAU);ctx.strokeStyle=selected(r.ip)?'#fff':'#91fded';ctx.lineWidth=1.2;ctx.stroke()}
-    pointList.push({x:end.x,y:end.y,r,hit:11});
-  });
-  angle+=width+gap;
- }
- if(nets.length>Math.min(15,Math.floor(h/28)))ringLabels=ringLabels.filter(e=>state.focus&&net(state.focus)===e.g.name);
- for(const dir of [-1,1]){
-  const entries=ringLabels.filter(l=>l.side===dir).sort((a,b)=>a.y-b.y);
-  const minGap=small?24:34;
-  let top=12;
-  entries.forEach(e=>{e.y=Math.max(top,e.y);top=e.y+minGap});
-  let bottom=h-13;
-  entries.reverse().forEach(e=>{e.y=Math.min(e.y,bottom);bottom=e.y-minGap});
-  for(const e of entries){
-   const name=matrixGroup(e.g.name);
-   const full=small?name:e.g.name;
-   const size=small?9.5:11.5,len=full.length*size*.61;
-   const x=cx+dir*Math.min(w/2-len-5,Math.max(R*.34,Math.abs(e.anchor.x-cx)+R*.125));
-   if(Math.abs(x-cx)<Math.abs(e.anchor.x-cx)+6)e.y=cy+(e.y<cy?-1:1)*Math.min(h/2-10,Math.abs(e.y-cy)+R*.14);
-   const align=dir>0?'left':'right';
-   const pathY=e.y;
-   const isActive=state.focus&&net(state.focus)===e.g.name;
-   if(Math.abs(x-cx)>Math.abs(e.anchor.x-cx)+6)line(e.anchor,{x:x-dir*5,y:pathY},isActive?'#5aac9a':'#46616a',1);
-   label(full,x,pathY,size,isActive?'#84f5d9':'#adc2c8',align);
-   e.rect=[dir>0?x-5:x-len-5,pathY-11,len+10,22];
-  }
- }
- const center=hosts.get(hoverIp)||hosts.get(state.focus);
- circle(cx,cy,inner-5,'#0d191f');
- const cent=hoverIp&&center?num(center,k):String(rows.length);
- label(cent,cx,cy-3,Math.min(inner*.55,52),'#e6fcfa','center',530,'-apple-system,BlinkMacSystemFont,sans-serif');
- label(hoverIp?unit(k):'个目标',cx,cy+inner*.4,Math.max(10,Math.min(14,inner*.17)),'#87bcb7','center',450,'-apple-system,sans-serif');
- label(hoverIp?(atlas?'#'+hoverIp:hoverIp):nets.length+(atlas?' 个探针组':' 个网段'),cx,cy-inner*.47,Math.max(8,Math.min(inner*.135,12)),'#82abae','center',460,hoverIp?'Menlo,monospace':'-apple-system,sans-serif');
- if(rubber){const{x,y,bx,by}=rubber;ctx.fillStyle='#61e5cb18';ctx.fillRect(x,y,bx-x,by-y);ctx.strokeStyle='#61e5cb';ctx.setLineDash([3,3]);ctx.strokeRect(x,y,bx-x,by-y)}
- $('#scale').innerHTML=`<span>${lo.toFixed(k===7?1:2)}</span><i class="scale"></i><span>${hi.toFixed(k===7?1:2)} ${unit(k)}</span>`;
-}
-
-
 let previousFocus,editGroup,groupMembers;
 function show(id,title,html,wide=false){
  loadVersion++;
@@ -1280,7 +1105,7 @@ document.addEventListener('keydown',e=>{
   if(e.key==='Enter'&&e.target.id==='pasteText'&&(e.ctrlKey||e.metaKey))actions.applyPaste();
   return;
  }
- if(e.altKey&&['Digit1','Digit2','Digit3'].includes(e.code)){e.preventDefault();switchMode(modes[+e.code.at(-1)-1][0]);return}
+ if(e.altKey&&['Digit1','Digit2'].includes(e.code)){e.preventDefault();switchMode(modes[+e.code.at(-1)-1][0]);return}
  if(e.target.matches('input,textarea,select'))return;
  if(!e.ctrlKey&&!e.metaKey&&!e.altKey){
   if(e.key==='/'){e.preventDefault();$('#search').focus()}
@@ -1297,12 +1122,7 @@ function nearest(e){
   const {left,right,rows}=plotData;
   return rows[Math.max(0,Math.min(rows.length-1,Math.round((x-left)/(right-left)*(rows.length-1))))];
  }
- let closest=null,best=Infinity;
- for(const p of pointList){
-  const d=Math.hypot(x-p.x,y-p.y);
-  if(d<=p.hit&&d<best){best=d;closest=p.r}
- }
- return closest;
+ return null;
 }
 function tip(e,r){
  const tip=$('#tip');
@@ -1313,33 +1133,16 @@ function tip(e,r){
  tip.style.top=Math.max(6,Math.min(innerHeight-tip.offsetHeight-10,e.clientY+15))+'px';
 }
 document.addEventListener('pointermove',e=>{
- if(!e.target.matches('canvas')||(!visible.length&&e.target.id!=='matrix')||modal){if(hoverIp){hideTip();requestDraw()}return}
- if(rubber){const {x,y}=position(e);rubber.bx=x;rubber.by=y;requestDraw();return}
+ if(!e.target.matches('canvas')||!visible.length||modal){if(hoverIp){hideTip();requestDraw()}return}
  const r=nearest(e);
  if(!r){if(hoverIp){hideTip();requestDraw()}return}
  if(r.ip!==hoverIp){hoverIp=r.ip;requestDraw()}
  tip(e,r);
 });
-document.addEventListener('pointerdown',e=>{
- if(e.target.id==='space'&&visible.length){const p=position(e);rubber={...p,bx:p.x,by:p.y};e.target.setPointerCapture(e.pointerId);hideTip()}
-});
-document.addEventListener('pointercancel',()=>{rubber=null;hideTip();requestDraw()});
 document.addEventListener('pointerup',e=>{
- if(!e.target.matches('canvas')||(!visible.length&&e.target.id!=='matrix'))return;
+ if(!e.target.matches('canvas')||!visible.length)return;
  const r=nearest(e);hideTip();
- if(e.target.id==='space'&&rubber){
-  const box=rubber;rubber=null;const{x,y}=position(e);
-  if(Math.hypot(x-box.x,y-box.y)>7){
-   const ips=pointList.filter(p=>p.x>=Math.min(box.x,x)&&p.x<=Math.max(box.x,x)&&p.y>=Math.min(box.y,y)&&p.y<=Math.max(box.y,y)).map(p=>p.r.ip);
-   if(ips.length){state.subset={ips,name:`星图选区 · ${ips.length} 台`};refresh()}
-   else{requestDraw();toast('选区没有目标，请框住发光的圆点')}
-   return;
-  }
-  const label=ringLabels.find(({rect:[a,b,w,h]})=>x>=a&&x<=a+w&&y>=b&&y<=b+h);
-  if(label){setGroup('n'+scopes.indexOf(label.g));return}
-  if(r){state.focus=r.ip;if(e.shiftKey)pick(r.ip);else render();if(innerWidth<=735)details(r.ip)}
-  else requestDraw();
- }else if(r){state.focus=r.ip;details(r.ip)}
+ if(r){state.focus=r.ip;details(r.ip)}
 });
 window.addEventListener('resize',requestDraw);
 window.addEventListener('scroll',()=>{if(hoverIp){hideTip();requestDraw()}},{passive:true});

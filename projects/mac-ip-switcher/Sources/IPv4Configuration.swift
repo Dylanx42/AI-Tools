@@ -1,3 +1,4 @@
+import Combine
 import Darwin
 import Foundation
 import Security
@@ -117,6 +118,8 @@ struct Service {
 
     var interfaceLabel: String { isWiFi ? "无线" : "有线" }
 
+    var workbenchName: String { isWiFi ? "Wi-Fi" : "有线 · \(name)" }
+
     func matchesIPv4WriteIdentity(_ expected: Service) -> Bool {
         supportsIPv4Configuration && expected.supportsIPv4Configuration &&
             devicePresent && canConfigure && device == expected.device &&
@@ -149,6 +152,35 @@ struct Service {
         if linkActive == false { return "链路断开" }
         return "暂无"
     }
+}
+
+@MainActor final class InterfaceAliasStore {
+    static let shared = InterfaceAliasStore()
+
+    private let defaults: UserDefaults
+    private let updates = PassthroughSubject<String, Never>()
+    var changes: AnyPublisher<String, Never> { updates.eraseToAnyPublisher() }
+
+    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
+
+    func alias(for serviceID: String) -> String? { defaults.string(forKey: key(serviceID)) }
+
+    func displayName(for service: Service) -> String { alias(for: service.id) ?? service.workbenchName }
+
+    func setAlias(_ name: String, for serviceID: String) {
+        let cleaned = name.components(separatedBy: .newlines).joined(separator: " ")
+            .trimmingCharacters(in: .whitespaces)
+        let newAlias = cleaned.isEmpty ? nil : cleaned
+        guard newAlias != alias(for: serviceID) else { return }
+        if let newAlias {
+            defaults.set(newAlias, forKey: key(serviceID))
+        } else {
+            defaults.removeObject(forKey: key(serviceID))
+        }
+        updates.send(serviceID)
+    }
+
+    private func key(_ serviceID: String) -> String { "interfaceAlias.\(serviceID)" }
 }
 
 private let preferencesName = "IP 快捷设置" as CFString
