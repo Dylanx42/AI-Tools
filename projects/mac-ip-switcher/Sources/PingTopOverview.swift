@@ -100,7 +100,7 @@ struct PingPlotScale {
     let left: CGFloat
 
     init(maximum: Double) {
-        let value = maximum > 0 ? maximum : 1
+        let value = (maximum.isFinite && maximum > 0) ? maximum : 1
         // Align four grid intervals without jumping to the next power of two.
         let decade = pow(10.0, floor(log10(value)))
         let step = value >= 4 * decade ? decade * 0.4 : decade * 0.1

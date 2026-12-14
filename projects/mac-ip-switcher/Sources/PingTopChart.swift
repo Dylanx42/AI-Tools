@@ -51,9 +51,13 @@ private struct PingTimelineLayout {
     }
 
     func point(_ sample: PingSample, series: Int) -> CGPoint {
-        let x = rect.minX + rect.width * sample.timestamp.timeIntervalSince(start) / duration
-        let y = sample.rttMs.map { rect.maxY - rect.height * $0 / scale.peak }
-            ?? (rect.maxY + 6 + CGFloat(series % 4) * 3)
+        let x: CGFloat = rect.minX + rect.width * CGFloat(sample.timestamp.timeIntervalSince(start) / duration)
+        let y: CGFloat
+        if let rtt = sample.rttMs {
+            y = rect.maxY - rect.height * CGFloat(rtt / scale.peak)
+        } else {
+            y = rect.maxY + 6 + CGFloat(series % 4) * 3
+        }
         return CGPoint(x: x, y: y)
     }
 }

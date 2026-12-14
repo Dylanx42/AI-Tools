@@ -16,9 +16,9 @@ struct PingListLayout {
         let gaps = (n + (interval ? 5 : 4)) * gap
         return width - 2 * inset - 40 - 120 - 90 - 50 * n - loss - inside - gaps
     }
-    var target: CGFloat { 120 + extra * 0.31 }
-    var status: CGFloat { 90 + extra * 0.13 }
-    var metric: CGFloat { 50 + extra * 0.56 / CGFloat(columns.count) }
+    var target: CGFloat { max(0, 120 + extra * 0.31) }
+    var status: CGFloat { max(0, 90 + extra * 0.13) }
+    var metric: CGFloat { max(0, 50 + extra * 0.56 / CGFloat(columns.count)) }
     var rowHeight: CGFloat {
         let preferred: CGFloat = width >= 980 ? 43 : width >= 760 ? 38 : 35
         return height / max(1, (height / preferred).rounded())
