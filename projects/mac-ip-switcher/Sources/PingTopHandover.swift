@@ -52,7 +52,6 @@ struct PingHandoverSnapshot {
         let query = store.searchQuery.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         var scopeParts = ["\(scopeName) · 范围 \(store.scopedItems.count)/\(store.items.count) 个",
                           "结果 \(store.resultFilter.rawValue)"]
-        if store.matrixReview != .all { scopeParts.append(store.matrixReview.rawValue) }
         if !query.isEmpty {
             scopeParts.append("搜索「\(query)」")
         }
@@ -383,7 +382,7 @@ struct PingHandoverSheet: View {
         return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 5) {
                 Text("\(snapshot.rows.count) 个目标").font(DiagnosticTypography.section)
-                Text(snapshot.scope).foregroundStyle(.secondary)
+                Text(snapshot.scope).foregroundStyle(WorkbenchPalette.muted)
                 Text("快照 \(snapshot.snapshotTime)")
                 Text("基线 \(snapshot.baselineTime)")
             }
@@ -398,12 +397,12 @@ struct PingHandoverSheet: View {
                             button: "复制待复核目标", values: review)
             }
             .padding(12)
-            .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+            .background(WorkbenchPalette.muted.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
 
             VStack(alignment: .leading, spacing: 4) {
                 Text(snapshot.samplingSummary)
                 Text("快照连通与待复核可重叠。业务服务可用性需另行核验。")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WorkbenchPalette.muted)
             }
             .fixedSize(horizontal: false, vertical: true)
 
@@ -430,7 +429,7 @@ struct PingHandoverSheet: View {
     private func handoverRow(_ title: String, icon: String, count: Int, button: String, values: [String]) -> some View {
         HStack(spacing: 8) {
             Label(title, systemImage: icon)
-            Text("\(count) 个").monospacedDigit().foregroundStyle(.secondary)
+            Text("\(count) 个").monospacedDigit().foregroundStyle(WorkbenchPalette.muted)
             Spacer()
             Button(button) { copy(values.joined(separator: "\n"), message: "已复制 \(values.count) 项。") }
                 .disabled(values.isEmpty)
@@ -489,10 +488,10 @@ struct PingChecklistSheet: View {
                 Button("打开 TXT / CSV…") { ui.openFile = true }
             }
             Text("粘贴 Excel 多行多列的 IPv4 或主机名。请先去掉表头和备注。")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WorkbenchPalette.muted)
             PingTopTargetEditor(text: Binding(get: { ui.raw }, set: { updateInput($0) }))
                 .frame(height: 108)
-                .background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
+                .background(WorkbenchPalette.muted.opacity(0.06), in: RoundedRectangle(cornerRadius: 7))
                 .overlay {
                     RoundedRectangle(cornerRadius: 7).strokeBorder(.quaternary)
                         .allowsHitTesting(false)
@@ -520,10 +519,10 @@ struct PingChecklistSheet: View {
             .font(DiagnosticTypography.label)
             .monospacedDigit()
             Text("带引号 \(ui.input.quotedCount) · 引号格式错误 \(ui.input.quoteErrorCount)")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WorkbenchPalette.muted)
             if match.matchedEntries != match.matchedIDs.count {
                 Text("匹配项对应 \(match.matchedIDs.count) 个已载入目标。")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(WorkbenchPalette.muted)
             }
             if !match.missing.isEmpty {
                 preview("未匹配（连通性未知）", entries: Array(match.missing.prefix(4)), count: match.missing.count)
@@ -533,7 +532,7 @@ struct PingChecklistSheet: View {
             }
             if ui.input.quoteErrorCount > 0 {
                 Text(PingChecklistError.malformedQuotes.localizedDescription)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(WorkbenchPalette.warning)
             }
             checklistActions(match)
         }
@@ -545,7 +544,7 @@ struct PingChecklistSheet: View {
             Text(name).font(DiagnosticTypography.label)
             Text(entries.joined(separator: "　") + suffix)
                 .font(DiagnosticTypography.monoDetail)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(WorkbenchPalette.muted)
                 .textSelection(.enabled)
         }
     }
@@ -573,10 +572,10 @@ struct PingChecklistSheet: View {
         }
         if !match.missing.isEmpty && !malformed {
             if discovering {
-                Text(PingChecklistError.discovering.localizedDescription).foregroundStyle(.secondary)
+                Text(PingChecklistError.discovering.localizedDescription).foregroundStyle(WorkbenchPalette.muted)
             } else if active {
                 HStack {
-                    Text("暂停监控后可加入缺失目标。").foregroundStyle(.secondary)
+                    Text("暂停监控后可加入缺失目标。").foregroundStyle(WorkbenchPalette.muted)
                     Spacer()
                     Button("暂停全部") { store.pauseAll() }
                 }
@@ -622,7 +621,7 @@ private struct PingWorkflowFeedback: View {
     }
 
     var body: some View {
-        Text(message).foregroundStyle(isError ? Color.red : Color.secondary)
+        Text(message).foregroundStyle(isError ? WorkbenchPalette.failure : WorkbenchPalette.muted)
             .fixedSize(horizontal: false, vertical: true)
     }
 }

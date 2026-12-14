@@ -101,17 +101,28 @@ func testWiFiIPv4Configuration() async throws {
                      "窄窗中的作用范围提示应完整显示在模式旁，提示 \(frame)，模式 \(mode)，可视区 \(viewport)")
     }
     precondition(app.catalog.map(\.id) == ["wired", "wifi"] && app.selected?.id == "wired" && scopeLabels(in: root).isEmpty)
-    bench.onDevice(old.recoveryKey)
-    precondition(app.selected?.id == "wifi" && bench.current.stringValue.contains("无线"))
-    precondition(bench.devices.selectedItem?.title.contains("无线") == true)
+    let wiredRow = bench.interfaceRows[0]
+    let wifiRow = bench.interfaceRows[1]
+    wifiRow.performClick(nil)
+    precondition(app.selected?.id == "wifi" && bench.current.interfaceName.stringValue == "Wi-Fi")
+    precondition(wifiRow.isSelected && !wiredRow.isSelected && wifiRow.subtitle == "en0 · 暂无")
+    precondition(bench.current.configurationMode.stringValue == "DHCP" && bench.current.runtime.stringValue == "暂无")
     precondition(!bench.destination.isEnabled && !bench.nextHop.isEnabled && bench.mode.selectedSegment == 1)
     verifyScopeByMode()
-    bench.onDevice(wired.recoveryKey)
-    precondition(scopeLabels(in: root).isEmpty, "切回有线后应隐藏作用范围提示")
-    bench.onDevice(old.recoveryKey)
+    wiredRow.performClick(nil)
+    precondition(wiredRow.isSelected && !wifiRow.isSelected && scopeLabels(in: root).isEmpty,
+                 "切回有线后应隐藏作用范围提示")
+    wifiRow.performClick(nil)
+    bench.mode.segments[0].performClick(nil)
+    precondition(bench.mode.selectedSegment == 0 && bench.address.isEnabled && !bench.address.isHiddenOrHasHiddenAncestor)
+    bench.mode.segments[1].performClick(nil)
+    precondition(bench.mode.selectedSegment == 1 && bench.address.isHiddenOrHasHiddenAncestor)
     bench.fill(staticIP)
     precondition(bench.mode.selectedSegment == 0)
     verifyScopeByMode()
+    let clip = bench.current.enclosingScrollView!.contentView
+    precondition(bench.address.frame.width >= 170 && bench.mask.frame.width >= 170
+                 && clip.bounds.contains(bench.primary.convert(bench.primary.bounds, to: clip)))
     bench.action()
     precondition(app.monitor.report?.phase == .draft && app.monitor.report?.target == staticIP)
     precondition(scopeLabels(in: root).isEmpty && bench.note.stringValue.contains("中断联网"),

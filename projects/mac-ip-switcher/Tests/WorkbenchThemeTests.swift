@@ -26,101 +26,145 @@ func testWorkbenchThemes() async throws {
     let defaults = UserDefaults(suiteName: key)!
     let manager = WorkbenchThemeSelection.shared
     let startingTheme = manager.current
-    defer { manager.select(startingTheme); defaults.removePersistentDomain(forName: key) }
+    let startingAppearance = NSApp.appearance
+    defer {
+        manager.select(startingTheme)
+        NSApp.appearance = startingAppearance
+        defaults.removePersistentDomain(forName: key)
+    }
+
+    let preferenceKey = WorkbenchThemeSelection.preferenceKey
+    precondition(WorkbenchTheme.allCases == [.system, .light, .dark])
+    precondition(WorkbenchTheme.allCases.map(\.title) == ["跟随系统", "暖纸浅色", "暖纸深色"])
+    precondition(EnvironmentValues().workbenchTheme == .system)
+
+    let aqua = NSAppearance(named: .aqua)!
+    let darkAqua = NSAppearance(named: .darkAqua)!
+    for role in ThemeColorRole.allCases {
+        let light = role.color(for: .light, appearance: aqua)
+        let dark = role.color(for: .dark, appearance: darkAqua)
+        precondition(role.color(for: .light, appearance: darkAqua) == light)
+        precondition(role.color(for: .dark, appearance: aqua) == dark)
+        precondition(role.color(for: .system, appearance: aqua) == light)
+        precondition(role.color(for: .system, appearance: darkAqua) == dark)
+    }
 
     let app = AppDelegate()
     app.defaults = defaults
     app.configure()
-    app.bench.loadSampleFixturesForPreview()
-    app.bench.selectTab(1)
-    let store = app.bench.pingTopStore
+    precondition(manager.current == .system && NSApp.appearance == nil)
+    let bench = app.bench
+    bench.loadSampleFixturesForPreview()
+    let store = bench.pingTopStore
+    let mtr = bench.mtrStore
+    let nmap = bench.nmapStore
+    let joint = bench.jointStore
+    let hops = mtr.hops.map(\.id)
+    let scanCommand = nmap.result?.commandLine
+    let snapshotID = joint.snapshot?.id
     let ids = store.items.map(\.id)
+    bench.address.stringValue = "192.0.2.33"
     store.searchQuery = "core"
-    app.bench.mtrStore.targetInput = "example.test"
-    let view = app.bench.window.contentView!
-    app.bench.window.setContentSize(app.bench.window.contentMinSize)
+    mtr.targetInput = "example.test"
+    nmap.targetInput = "ports.example.test"
+    joint.targetInput = "joint.example.test"
+    let window = bench.window
+    let view = window.contentView!
+    window.setContentSize(window.contentMinSize)
     let sheet = CommandLine.arguments.firstIndex(of: "--theme-previews").flatMap { index in
         CommandLine.arguments.indices.contains(index + 1) ? URL(fileURLWithPath: CommandLine.arguments[index + 1]) : nil
     }
     if let sheet { try FileManager.default.createDirectory(at: sheet, withIntermediateDirectories: true) }
 
-    precondition(manager.current == .warmPaper)
-    precondition(!WorkbenchGlass.isEnabled(theme: .liquidGlass, reduceTransparency: true))
-    precondition(!WorkbenchGlass.isEnabled(theme: .prism, reduceTransparency: false))
-    #if compiler(>=6.2)
-    if #available(macOS 26.0, *) {
-        precondition(WorkbenchGlass.isEnabled(theme: .liquidGlass, reduceTransparency: false))
-        app.setTheme(.liquidGlass)
-        let reducesTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        precondition((app.bench.primary.bezelStyle == .glass) == !reducesTransparency)
-        app.setTheme(.warmPaper)
+    func capture() async throws -> Data {
+        for _ in 0..<3 {
+            view.layoutSubtreeIfNeeded()
+            try await Task.sleep(nanoseconds: 35_000_000)
+        }
+        let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+        view.cacheDisplay(in: view.bounds, to: rep)
+        return rep.representation(using: .png, properties: [:])!
     }
-    #endif
-    let modes: [NSAppearance] = [.init(named: .aqua)!, .init(named: .darkAqua)!]
-    for appearance in modes {
-        app.bench.window.appearance = appearance
-        var sampleColors: [NSColor] = []
-        var snapshots = Set<Data>()
-        for theme in WorkbenchTheme.allCases {
+
+    func verifySelection(_ theme: WorkbenchTheme, appearance: NSAppearance.Name?) {
+        precondition(manager.current == theme && ThemePaletteState.shared.get() == theme)
+        precondition(defaults.string(forKey: preferenceKey) == theme.rawValue)
+        precondition(NSApp.appearance?.name == appearance)
+        precondition(window.isOpaque && window.backgroundColor.alphaComponent == 1)
+        precondition(window.titlebarAppearsTransparent)
+        if let appearance {
+            precondition(window.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == appearance)
+        }
+        let currentAppearance = window.effectiveAppearance
+        currentAppearance.performAsCurrentDrawingAppearance {
+            let adaptive = WorkbenchPalette.paper.usingColorSpace(.sRGB)
+            let expected = ThemeColorRole.paper.color(for: theme, appearance: currentAppearance).usingColorSpace(.sRGB)
+            precondition(adaptive == expected, "现有 AppKit 动态颜色应立即刷新")
+        }
+    }
+
+    let pageFiles = ["network", "ping-layout", "mtr-layout", "ports-layout", "joint-layout"]
+    for tab in WorkbenchTab.allCases {
+        bench.selectTab(tab.rawValue)
+        var lightImage: Data?
+        for (theme, appearance) in [(WorkbenchTheme.light, aqua), (.dark, darkAqua)] {
             app.setTheme(theme)
-            precondition(app.bench.window.isOpaque)
-            precondition(app.bench.window.backgroundColor.alphaComponent == 1)
-            precondition(app.bench.window.titlebarAppearsTransparent == (theme != .liquidGlass))
-            precondition(!view.subviews.contains { $0 is ThemeBackdrop },
-                         "工作台不应安装采样桌面背景的整窗磨砂层")
-            precondition(manager.current == theme && defaults.string(forKey: WorkbenchThemeSelection.preferenceKey) == theme.rawValue)
-            precondition(app.bench.selectedTabIndex == 1 && app.bench.pingTopStore === store)
+            verifySelection(theme, appearance: appearance.name)
+            precondition(bench.selectedTabIndex == tab.rawValue)
+            precondition(bench.address.stringValue == "192.0.2.33")
+            precondition(bench.pingTopStore === store && bench.mtrStore === mtr && bench.nmapStore === nmap && bench.jointStore === joint)
             precondition(store.items.map(\.id) == ids && store.searchQuery == "core")
-            precondition(app.bench.mtrStore.targetInput == "example.test")
-            appearance.performAsCurrentDrawingAppearance {
-                let adaptive = WorkbenchPalette.paper.usingColorSpace(.sRGB)
-                let expected = ThemeColorRole.paper.color(for: theme, appearance: appearance)
-                precondition(adaptive?.redComponent == expected.redComponent,
-                             "已经创建的 AppKit 动态颜色应刷新到新主题")
-                sampleColors.append(expected)
-            }
-            for _ in 0..<3 {
-                view.layoutSubtreeIfNeeded()
-                try await Task.sleep(nanoseconds: 35_000_000)
-            }
-            verifyMinimumWorkbenchNavigation(app.bench.window)
-            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-            view.cacheDisplay(in: view.bounds, to: rep)
-            let png = rep.representation(using: .png, properties: [:])!
-            precondition(snapshots.insert(png).inserted, "三种主题必须渲染出不同画面")
+            precondition(mtr.targetInput == "example.test" && mtr.hops.map(\.id) == hops)
+            precondition(nmap.targetInput == "ports.example.test" && nmap.result?.commandLine == scanCommand)
+            precondition(joint.targetInput == "joint.example.test" && joint.snapshot?.id == snapshotID)
+            let png = try await capture()
+            verifyMinimumWorkbenchNavigation(window)
+            if theme == .light { lightImage = png }
+            else { precondition(lightImage != png, "\(tab.title)暖纸浅色和深色应有不同画面") }
             if let sheet {
-                let mode = appearance.name == .darkAqua ? "dark" : "light"
-                try png.write(to: sheet.appendingPathComponent("\(theme.rawValue)-\(mode).png"))
+                let page = pageFiles[tab.rawValue]
+                try png.write(to: sheet.appendingPathComponent("\(page)-\(theme.rawValue).png"))
             }
         }
-        precondition(Set(sampleColors).count == WorkbenchTheme.allCases.count)
     }
+
+    bench.selectTab(WorkbenchTab.pingTop.rawValue)
+    app.setTheme(.system)
+    verifySelection(.system, appearance: nil)
+    window.appearance = aqua
+    let systemLight = try await capture()
+    window.appearance = darkAqua
+    let systemDark = try await capture()
+    window.appearance = nil
+    precondition(systemLight != systemDark, "跟随系统应响应浅色和深色的变化")
 
     if let sheet {
-        // A detached capture cannot composite native Liquid Glass against the desktop.
-        app.bench.window.setContentSize(NSSize(width: 1080, height: 720))
-        app.setTheme(.warmPaper)
-        app.bench.window.appearance = .init(named: .aqua)
+        try systemLight.write(to: sheet.appendingPathComponent("system-light.png"))
+        try systemDark.write(to: sheet.appendingPathComponent("system-dark.png"))
+        window.setContentSize(NSSize(width: 1080, height: 720))
+        app.setTheme(.light)
         store.searchQuery = ""
-        for (index, file) in ["network", "ping-layout", "mtr-layout", "ports-layout", "joint-layout"].enumerated() {
-            app.bench.selectTab(index)
-            if index == 2 { app.bench.mtrStore.targetInput = "example.test" }
-            for _ in 0..<3 {
-                view.layoutSubtreeIfNeeded()
-                try await Task.sleep(nanoseconds: 45_000_000)
-            }
-            let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
-            view.cacheDisplay(in: view.bounds, to: rep)
-            try rep.representation(using: .png, properties: [:])!.write(to: sheet.appendingPathComponent(file + ".png"))
+        for (index, file) in pageFiles.enumerated() {
+            bench.selectTab(index)
+            let png = try await capture()
+            try png.write(to: sheet.appendingPathComponent(file + ".png"))
         }
-        app.setTheme(.prism)
     }
 
-    manager.select(.warmPaper)
-    manager.restore(from: defaults)
-    precondition(manager.current == .prism, "模拟重新启动后恢复已存偏好")
-    defaults.set("unknown-version", forKey: WorkbenchThemeSelection.preferenceKey)
-    manager.restore(from: defaults)
-    precondition(manager.current == .warmPaper, "无效偏好回退为现有风格")
-    print("PASS 676×520 导航、三主题浅色/深色原生渲染、标题栏不透桌面、偏好恢复、无效值回退、保持诊断视图状态")
+    for theme in WorkbenchTheme.allCases {
+        app.setTheme(theme)
+        manager.select(theme == .dark ? .light : .dark)
+        let coldSelection = WorkbenchThemeSelection()
+        coldSelection.restore(from: UserDefaults(suiteName: key)!)
+        precondition(coldSelection.current == theme && ThemePaletteState.shared.get() == theme,
+                     "重新创建选择器后应从同一偏好恢复")
+        manager.restore(from: defaults)
+    }
+    for raw in ["prism", "liquidGlass", "warmPaper", "unknown-version"] {
+        manager.select(.dark)
+        defaults.set(raw, forKey: preferenceKey)
+        manager.restore(from: defaults)
+        precondition(manager.current == .system && ThemePaletteState.shared.get() == .system && NSApp.appearance == nil)
+    }
+    print("PASS 676×520 五页导航、暖纸浅深与跟随系统、偏好冷恢复、旧值回退、五页状态保留")
 }

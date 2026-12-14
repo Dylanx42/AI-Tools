@@ -11,14 +11,23 @@ private let pingTopOfflineContext = LocalNetworkContext(
 @MainActor
 func pingTopRegressionTests() async throws {
     try testPingTopFilters()
-    try testPingTopMaps()
+    try testLivePingWorkspace()
+    try testPingTopTrialLaunch()
+    testPingChartMode()
+    testPingChartDistribution()
+    testPingTrendSeries()
+    testPingEmptyImportLayout()
+    print("PASS 试用版空态、图表回收与模式切换、异常 Top5、延迟分布、趋势断线和导入布局")
+    testPingHealthScope()
     try testPingHandover()
-    try testWorkbenchIcons()
-    print("PASS 原生连通筛选、上线起点、矩阵与星图选取、清单核对、交接快照和图标")
+    try await testWorkbenchIcons()
+    print("PASS 原生连通筛选、上线起点、粘贴保留范围、自动补齐目标组、单一列表、清单核对、交接快照和图标")
+    print("PASS 健康摘要按搜索和圈选汇总、应答加权平均、未测与空范围")
     testPingTopSortingAndFiltering()
     testPingTopReviewCommand()
     try testPingTopCumulativeCapacity()
     try testPingTopTargetGroups()
+    try testDeletingScopedTargetGroup()
     try testPingTopTargetGroupConcurrency()
     try testPingTopTargetGroupStorageLimit()
     try testPingTopTargetGroupCorruption()
@@ -28,6 +37,288 @@ func pingTopRegressionTests() async throws {
     print("PASS PingTop 导入顺序、异常导出、IPv4 复核命令、满容量标准输入、本地探测失败与恢复、暂停与清零、64 行布局")
     print("PASS PingTop 目标组完整顺序、去重追加、监控拦截、独立实例写入、同名冲突、刷新与锁竞争")
     print("PASS PingTop 目标组 16384 个最长域名存取、容量拒绝、损坏保留与过期重建确认")
+}
+
+@MainActor
+private func testPingTopTrialLaunch() throws {
+    let fixture = try PingTopTargetGroupFixture()
+    defer { fixture.cleanUp() }
+    let saved = PingTopStore(targetGroupsFile: fixture.file)
+    let targets = (1...64).map { "192.0.2.\($0)" }
+    saved.addTargetsFromText(targets.joined(separator: "\n"))
+    try saved.saveTargetGroup(named: "上线核对 · 64 台")
+    let group = saved.targetGroups[0]
+
+    for arguments in [["trial"], ["trial", "--ping-group", group.name]] {
+        let store = PingTopStore(targetGroupsFile: fixture.file)
+        precondition(preparePingTopLaunch(store: store, localTrial: true, arguments: arguments) == .pingTop)
+        precondition(store.totalCount == 0 && store.totalSent == 0)
+        precondition(!store.isRunning && !store.isPausedAll && !store.hasActiveProbes && !store.showChart)
+        precondition(store.targetGroups == [group] && store.scopeSource == nil)
+
+        try store.selectTargetGroup(store.targetGroups[0])
+        precondition(store.scopedItems.map(\.targetInput) == targets && store.scopeSource == .group(group.id))
+        precondition(store.totalSent == 0 && !store.hasActiveProbes && !store.showChart)
+
+        store.showChart = true
+        store.toggleChartSelection(id: store.items[0].id)
+        store.chartMode = .comparison
+        store.removeAllTargets()
+        precondition(store.totalCount == 0 && store.totalSent == 0 && !store.hasActiveProbes)
+        precondition(!store.showChart && store.chartMode == .trend && store.chartItems.isEmpty)
+        precondition(store.scopeSource == nil && store.checkedItems.isEmpty && store.targetGroups == [group])
+    }
+}
+
+@MainActor
+private func testPingChartMode() {
+    let store = PingTopStore()
+    store.addTargetsFromText((1...12).map { "192.0.2.\($0)" }.joined(separator: "\n"))
+    precondition(store.chartMode == .trend)
+    store.addTargetsFromText("198.51.100.1")
+    precondition(store.chartMode == .distribution)
+
+    let ids = store.items.map(\.id)
+    for count in 1...8 {
+        store.toggleChartSelection(id: ids[count - 1])
+        precondition(store.chartMode == .trend && store.chartItems.map(\.id) == Array(ids.prefix(count)))
+    }
+    store.toggleChartSelection(id: ids[8])
+    precondition(store.chartMode == .distribution)
+    store.chartMode = .trend
+    precondition(store.chartItems.map(\.id) == Array(ids.prefix(8)))
+
+    store.chartMode = .comparison
+    precondition(store.chartMode == .comparison)
+    store.searchQuery = "198.51.100"
+    precondition(store.chartMode == .trend && store.chartItems.isEmpty)
+    store.searchQuery = ""
+    precondition(store.chartMode == .distribution)
+    store.chartMode = .comparison
+    store.toggleChartSelection(id: ids[8])
+    precondition(store.chartMode == .trend)
+    for id in ids.prefix(8) { store.toggleChartSelection(id: id) }
+    precondition(store.chartMode == .distribution)
+
+    // Synthetic results exercise ranking without starting the probe loop.
+    for (index, item) in store.items.enumerated() {
+        let id = item.id
+        let reply = ICMPProbeOutcome.reply(rttMs: Double(index + 1), sourceIP: item.targetInput)
+        store.applyProbeResults([(id, store.reserveProbeSequence(for: id), .success(reply))])
+        if index < 3 {
+            for _ in 0..<(index == 0 ? 2 : 1) {
+                store.applyProbeResults([(id, store.reserveProbeSequence(for: id), .success(.timeout))])
+            }
+        }
+    }
+    store.chartMode = .trend
+    precondition(store.chartItems.map(\.id) == [ids[0], ids[2], ids[1], ids[12], ids[11]])
+}
+
+@MainActor
+private func testPingChartDistribution() {
+    let quantiles = PingLatencyQuantiles([80, 10, 30, 0])
+    precondition(quantiles.p50 == 20)
+    precondition(abs((quantiles.p95 ?? 0) - 72.5) < 0.000_001)
+    precondition(abs((quantiles.p99 ?? 0) - 78.5) < 0.000_001)
+    let empty = PingLatencyQuantiles([])
+    precondition(empty.p50 == nil && empty.p95 == nil && empty.p99 == nil)
+
+    let store = PingTopStore()
+    store.addTargetsFromText("192.0.2.1 192.0.2.2 192.0.2.3 192.0.2.4 192.0.2.5 192.0.2.6 198.51.100.1")
+    let items = store.items
+    let histories: [[Double?]] = [[900, 9], [10], [30], [80], [81], [50, nil], []]
+    for (item, history) in zip(items, histories) {
+        for rtt in history {
+            let outcome: ICMPProbeOutcome = rtt.map { .reply(rttMs: $0, sourceIP: item.targetInput) } ?? .timeout
+            store.applyProbeResults([(item.id, store.reserveProbeSequence(for: item.id), .success(outcome))])
+        }
+    }
+    let distribution = PingChartDistribution(items: store.scopedItems)
+    precondition(distribution.counts == [
+        .under10: 1, .under30: 1, .through80: 2, .over80: 1, .timeout: 1, .unmeasured: 1
+    ])
+    precondition(distribution.quantiles.p50 == 30)
+    precondition(distribution.subnets.map(\.id) == ["192.0.2.0/24", "198.51.100.0/24"])
+    let subnet = distribution.subnets[0]
+    precondition(subnet.subnet.members == Set(items.prefix(6).map(\.id)))
+    precondition(subnet.total == 6 && subnet.alive == 5 && subnet.abnormal == 1 && subnet.mean == 42)
+    precondition(abs((subnet.p95 ?? 0) - 80.8) < 0.000_001)
+    precondition(distribution.subnets[1].mean == nil && distribution.subnets[1].p95 == nil)
+
+    store.scopedIDs = [items[0].id, items[5].id, items[6].id]
+    store.searchQuery = "192.0.2"
+    store.resultFilter = .abnormal
+    let scoped = PingChartDistribution(items: store.scopedItems)
+    precondition(scoped.counts == [.under10: 1, .timeout: 1] && scoped.quantiles.p50 == 9)
+    precondition(scoped.subnets.map(\.total) == [2])
+    store.selectSubnet(scoped.subnets[0].subnet)
+    precondition(store.scopeSource == .subnet("192.0.2.0/24"))
+    precondition(store.scopedItems.map(\.id) == [items[0].id, items[5].id])
+    precondition(store.chartMode == .trend && store.resultFilter == .abnormal && store.searchQuery == "192.0.2")
+}
+
+private func testPingTrendSeries() {
+    let start = Date(timeIntervalSince1970: 1_000)
+    let samples = (1...64).filter { $0 != 40 }.map { seq in
+        PingSample(seq: seq, timestamp: start.addingTimeInterval(Double(seq)), rttMs: seq == 8 ? nil : 20)
+    }
+    let series = PingTrendSeries(samples: samples)
+    precondition(series.samples.count == 60 && series.samples.first?.seq == 4 && series.samples.last?.seq == 64)
+    precondition(series.timeouts == samples.filter { $0.seq == 8 })
+    precondition(series.segments.map { $0.map(\.seq) } == [Array(4...7), Array(9...39), Array(41...64)])
+    precondition(series.samples.last?.timestamp == start.addingTimeInterval(64))
+}
+
+private func testPingEmptyImportLayout() {
+    let narrow = PingEmptyImportLayout(width: 699)
+    let regular = PingEmptyImportLayout(width: 700)
+    let wide = PingEmptyImportLayout(width: 1_200)
+    precondition(narrow.narrow && !regular.narrow && !wide.narrow)
+    precondition(narrow.cardWidth < 699 && regular.cardWidth <= 700 && wide.cardWidth == 720)
+    precondition(narrow.editorHeight < regular.editorHeight && regular.editorHeight == wide.editorHeight)
+    precondition(narrow.cardInset < regular.cardInset && narrow.topInset < regular.topInset)
+    precondition((120...130).contains(PingEmptyImportLayout(width: 1100, short: true).editorHeight))
+    precondition((190...210).contains(wide.editorHeight) && (32...48).contains(wide.topInset))
+}
+
+@MainActor
+private func testLivePingWorkspace() throws {
+    let fixture = try PingTopTargetGroupFixture()
+    defer { fixture.cleanUp() }
+    let store = PingTopStore(targetGroupsFile: fixture.file)
+    store.addTargetsFromText("192.0.2.8 192.0.2.9 core.lab")
+    try store.saveTargetGroup(named: "上线核对")
+    let group = store.targetGroups[0]
+    store.removeAllTargets()
+    store.addTargetsFromText("CORE.lab 198.51.100.1")
+    precondition(store.checkedItems.isEmpty)
+    let original = store.items[0]
+    let reply = ICMPProbeOutcome.reply(rttMs: 32, sourceIP: "192.0.2.1")
+    store.applyProbeResults([(original.id, store.reserveProbeSequence(for: original.id), .success(reply))])
+    precondition(store.overallAverage == 32)
+    store.markBaseline()
+    let first = try store.selectTargetGroup(group)
+    precondition(first == nil && !store.isRunning && store.totalCount == 4 && store.totalSent == 1)
+    precondition(store.scopeSource == .group(group.id) && store.scopedItems.map(\.targetInput) == ["CORE.lab", "192.0.2.8", "192.0.2.9"])
+    precondition(store.scopedItems.first?.id == original.id && store.scopedItems.first?.stats.sent == 1)
+    precondition(store.baselineValue(for: store.items[0], metric: .latest) == 32)
+    let initial = store.items
+    try store.selectTargetGroup(group)
+    precondition(store.items == initial)
+    store.removeItem(id: store.items.last!.id)
+    store.isRunning = true
+    let partial = try store.selectTargetGroup(group)
+    precondition(partial == "当前仅显示列表内已有的 2/3 台，暂停后可载入整组")
+    precondition(store.scopedItems.count == 2 && store.totalCount == 3 && store.hasActiveProbes)
+    store.pauseAll()
+    precondition(!store.hasActiveProbes)
+    store.isScanningCIDR = true
+    let discovering = try store.selectTargetGroup(group)
+    precondition(discovering != nil && store.totalCount == 3 && store.hasActiveProbes)
+    store.isScanningCIDR = false
+    let completed = try store.selectTargetGroup(group)
+    precondition(completed == nil && store.scopedItems.count == 3 && store.isPausedAll && store.totalCount == 4)
+    store.stop()
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    let scope = store.scopedIDs
+    for (i, filter) in PingResultFilter.allCases.enumerated() {
+        store.resultFilter = filter
+        store.searchQuery = "192.0.2"
+        let prior = store.filteredAndSortedItems
+        board.clearContents()
+        precondition(board.setString("192.0.2.\(20 + i)", forType: .tabularText))
+        precondition(store.importClipboard(board))
+        precondition(store.scopeSource == .group(group.id) && store.scopedIDs == scope)
+        precondition(store.resultFilter == filter && store.searchQuery == "192.0.2" && store.filteredAndSortedItems == prior)
+        precondition(store.matches(store.items.last!, filter: .review) && store.items.last?.stats.sent == 0)
+    }
+    store.resetFilters()
+    precondition(store.subnets.map(\.id) == ["192.0.2.0/24", "198.51.100.0/24"])
+    store.selectSubnet(store.subnets[0])
+    precondition(store.scopedItems.count == 7)
+    store.toggleChartSelection(id: original.id)
+    store.selectChecked()
+    precondition(store.scopedIDs == [original.id])
+    store.toggleChartSelection(id: original.id)
+    precondition(store.scopedItems.isEmpty && store.checkedItems.isEmpty)
+    try verifySinglePingList()
+    let stats = RollingPingStats(rtts: [10, 20, nil])
+    precondition(PingOverviewMetric.latest.value(stats) == nil && PingOverviewMetric.latest.value(stats, previous: true) == 20)
+    precondition(PingOverviewMetric.average.value(stats, previous: true) == 15 && PingOverviewMetric.loss.value(stats, previous: true) == 0)
+    let axis = PingPlotScale(maximum: 1251)
+    precondition(axis.peak >= 1251 && axis.peak < 1400 && axis.left >= 38 && axis.label(0) == "0")
+    precondition(PingListLayout.lossWidth(0, track: 50) == 0 && PingListLayout.lossWidth(3, track: 50) == 2)
+    precondition(PingListLayout.lossWidth(3, track: 100) == 3 && PingListLayout.lossWidth(100, track: 50) == 50)
+    for width in [652.0, 756, 796, 976, 1136] {
+        for marked in [true, false] {
+            let layout = PingListLayout(width: width, interval: marked, height: 220)
+            precondition(layout.gap >= 12 && layout.target >= 120 && layout.metric >= 50)
+            if width == 652 { precondition(!layout.bar) }
+        }
+    }
+}
+
+private func verifySinglePingList() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+    let files = FileManager.default
+    for path in ["Sources/PingTopMaps.swift", "Tests/PingTopMapTests.swift"] {
+        precondition(!files.fileExists(atPath: root.appendingPathComponent(path).path), "不应恢复已移除的视图文件")
+    }
+    let obsolete = ["PingPresentation", "matrixReview", "cachedMatrixItems", "matrixSourceItems", "矩阵", "星图"]
+    let sources = try files.contentsOfDirectory(at: root.appendingPathComponent("Sources"), includingPropertiesForKeys: nil)
+    let paths = sources.filter { $0.pathExtension == "swift" } + [root.appendingPathComponent("README.md"),
+                                                                   root.appendingPathComponent("Network-Workbench.html")]
+    for path in paths {
+        let source = try String(contentsOf: path, encoding: .utf8)
+        precondition(!obsolete.contains(where: { source.contains($0) }), "旧展示逻辑残留在 \(path.lastPathComponent)")
+    }
+}
+
+@MainActor
+private func testPingHealthScope() {
+    let store = PingTopStore()
+    store.addTargetsFromText("192.0.2.1 192.0.2.2 192.0.2.3 192.0.2.4 198.51.100.1")
+    let ids = store.items.map(\.id)
+    let outcomes: [(UUID, ICMPProbeOutcome)] = [
+        (ids[0], .reply(rttMs: 10, sourceIP: "192.0.2.1")),
+        (ids[0], .reply(rttMs: 20, sourceIP: "192.0.2.1")),
+        (ids[0], .reply(rttMs: 30, sourceIP: "192.0.2.1")),
+        (ids[1], .reply(rttMs: 100, sourceIP: "192.0.2.2")),
+        (ids[1], .timeout),
+        (ids[2], .timeout),
+        (ids[4], .reply(rttMs: 400, sourceIP: "198.51.100.1"))
+    ]
+    for (id, outcome) in outcomes {
+        store.applyProbeResults([(id, store.reserveProbeSequence(for: id), .success(outcome))])
+    }
+    store.markBaseline()
+    store.searchQuery = "192.0.2"
+    store.scopedIDs = [ids[0], ids[1], ids[3], ids[4]]
+    for filter in PingResultFilter.allCases {
+        store.resultFilter = filter
+        let summary = PingHealthSummary(store: store)
+        precondition(summary.totalCount == 3 && summary.totalCount == store.filterCounts[.all])
+        precondition(summary.aliveCount == 1 && summary.totalSent == 5)
+        precondition(summary.lossPercent == 20 && summary.averageRTT == 40)
+    }
+    precondition(store.aliveCount == 2 && store.totalCount == 5 && store.totalSent == 7 && store.overallAverage == 112)
+
+    store.scopedIDs = [ids[3]]
+    let unmeasured = PingHealthSummary(store: store)
+    precondition(unmeasured.totalCount == 1 && unmeasured.aliveCount == 0 && unmeasured.totalSent == 0)
+    precondition(unmeasured.lossPercent == nil && unmeasured.averageRTT == nil)
+
+    store.scopedIDs = [ids[2]]
+    let noReplies = PingHealthSummary(store: store)
+    precondition(noReplies.totalCount == 1 && noReplies.totalSent == 1)
+    precondition(noReplies.lossPercent == 100 && noReplies.averageRTT == nil)
+
+    store.searchQuery = "no-match.test"
+    let empty = PingHealthSummary(store: store)
+    precondition(empty.totalCount == 0 && empty.aliveCount == 0 && empty.totalSent == 0)
+    precondition(empty.lossPercent == nil && empty.averageRTT == nil)
 }
 
 @MainActor
@@ -199,6 +490,41 @@ private func testPingTopTargetGroups() throws {
 }
 
 @MainActor
+private func testDeletingScopedTargetGroup() throws {
+    let fixture = try PingTopTargetGroupFixture()
+    defer { fixture.cleanUp() }
+    let store = PingTopStore(targetGroupsFile: fixture.file)
+    store.addTargetsFromText("192.0.2.1 192.0.2.2")
+    try store.saveTargetGroup(named: "当前组")
+    store.addTargetsFromText("198.51.100.1")
+    try store.saveTargetGroup(named: "其他组")
+    let group = store.targetGroups[0], other = store.targetGroups[1]
+    let host = store.items[0].id
+    store.applyProbeResults([(host, store.reserveProbeSequence(for: host), .success(.timeout))])
+    store.markBaseline()
+    store.isRunning = true // 模拟正在监控，不打开套接字。
+    try store.selectTargetGroup(group)
+    let ids = store.scopedIDs, hosts = store.items, start = store.baselineDate
+    precondition(ids?.count == 2 && store.scopeSource == .group(group.id))
+    store.searchQuery = "192.0.2"
+    store.resultFilter = .review
+    try expectTargetGroupError(.duplicateName) { try store.renameTargetGroup(id: group.id, to: other.name) }
+    try expectTargetGroupError(.invalidName) { try store.renameTargetGroup(id: group.id, to: "  ") }
+    try store.renameTargetGroup(id: group.id, to: "已改名")
+    try store.deleteTargetGroup(id: other.id)
+    precondition(store.targetGroups.map(\.name) == ["已改名"])
+    precondition(store.scopedIDs == ids && store.scopeSource == .group(group.id))
+    try store.deleteTargetGroup(id: group.id)
+    precondition(store.targetGroups.isEmpty && store.scopedIDs == nil && store.scopeSource == nil)
+    precondition(store.items == hosts && store.totalSent == 1 && store.isRunning && store.baselineDate == start)
+    precondition(store.searchQuery == "192.0.2" && store.resultFilter == .review)
+    try store.refreshTargetGroups()
+    precondition(store.targetGroups.isEmpty)
+    store.stop()
+    print("PASS 删除当前组解除圈选，改名和删除其他组保留范围，监控列表与统计不变")
+}
+
+@MainActor
 private func testPingTopTargetGroupConcurrency() throws {
     let fixture = try PingTopTargetGroupFixture()
     defer { fixture.cleanUp() }
@@ -337,7 +663,7 @@ private func testPingTopTargetGroupCorruption() throws {
     precondition(second.targetGroups.map(\.targets) == [["192.0.2.10"], ["192.0.2.10"]])
 }
 
-private struct PingTopTargetGroupFixture {
+struct PingTopTargetGroupFixture {
     let directory: URL
     var file: URL { directory.appendingPathComponent("groups.json") }
 
@@ -502,18 +828,32 @@ private func testPingTopLayout() async throws {
     await settlePingTopLayout(content)
 
     let host = pingTopSubviews(content).compactMap { $0 as? NSHostingView<PingTopView> }.first!
-    let textView = pingTopSubviews(host).compactMap { $0 as? NSTextView }.first!
-    let editor = textView.enclosingScrollView!
-    let viewport = editor.documentVisibleRect
-    precondition(viewport.height >= 110 && textView.bounds.height >= viewport.height)
-    let click = CGPoint(x: viewport.maxX - 12, y: viewport.maxY - 12)
-    let point = textView.convert(click, to: editor.superview)
-    precondition(editor.hitTest(point) === textView, "编辑区右下方留白应命中原生文本视图")
+    func editorFrame() -> (bounds: CGRect, top: CGFloat) {
+        let textView = pingTopSubviews(host).compactMap { $0 as? NSTextView }.first!
+        let editor = textView.enclosingScrollView!
+        let viewport = editor.documentVisibleRect
+        let bounds = host.convert(editor.bounds, from: editor)
+        precondition(host.bounds.contains(bounds) && viewport.height >= 110)
+        precondition(textView.bounds.height >= viewport.height)
+        let click = CGPoint(x: viewport.maxX - 12, y: viewport.maxY - 12)
+        let point = textView.convert(click, to: editor.superview)
+        precondition(editor.hitTest(point) === textView, "编辑区右下方留白应命中原生文本视图")
+        let top = host.isFlipped ? bounds.minY - host.bounds.minY : host.bounds.maxY - bounds.maxY
+        return (bounds, top)
+    }
+    let narrowEditor = editorFrame()
+    precondition((120...130).contains(narrowEditor.bounds.height))
+    precondition(abs(narrowEditor.bounds.midX - host.bounds.midX) <= 2 && narrowEditor.top > 0)
     try capturePingTop(host, in: directory, named: "PingTop-空白-676x520.png")
 
     window.appearance = NSAppearance(named: .darkAqua)
     window.setContentSize(NSSize(width: 1080, height: 720))
     await settlePingTopLayout(content)
+    let wideEditor = editorFrame()
+    precondition((190...210).contains(wideEditor.bounds.height))
+    precondition(wideEditor.bounds.width > narrowEditor.bounds.width)
+    precondition(wideEditor.bounds.height > narrowEditor.bounds.height && wideEditor.top > narrowEditor.top)
+    precondition(abs(wideEditor.bounds.midX - (host.bounds.midX + 244 / 2)) <= 2)
     try capturePingTop(host, in: directory, named: "PingTop-空白-1080x720-深色.png")
 
     workbench.loadSampleFixturesForPreview()
@@ -553,15 +893,10 @@ private func testPingTopLayout() async throws {
     let previous = store.items
     for (width, height) in [(676, 520), (1080, 720), (1440, 900)] {
         window.setContentSize(NSSize(width: width, height: height))
-        for mode in [PingPresentation.matrix, .orbit, .list] {
-            store.presentation = mode
-            await settlePingTopLayout(content)
-            precondition(store.filteredAndSortedItems.map(\.id) == selected && store.items == previous)
-            precondition(host.bounds.width <= CGFloat(width) && host.bounds.height <= CGFloat(height))
-            if mode != .list {
-                try capturePingTop(host, in: directory, named: "PingTop-\(mode.rawValue)-\(width)x\(height).png")
-            }
-        }
+        await settlePingTopLayout(content)
+        precondition(store.filteredAndSortedItems.map(\.id) == selected && store.items == previous)
+        precondition(host.bounds.width <= CGFloat(width) && host.bounds.height <= CGFloat(height))
+        if width == 676 { verifyMinimumWorkbenchNavigation(window) }
     }
     precondition(!window.isVisible)
     try await testPingTopTargetGroupsLayout(availableSize: window.contentMinSize, previews: directory)
@@ -572,6 +907,7 @@ private func testPingTopTargetGroupsLayout(availableSize: NSSize, previews: URL?
     let fixture = try PingTopTargetGroupFixture()
     defer { fixture.cleanUp() }
     let store = PingTopStore(targetGroupsFile: fixture.file)
+    try await testGroupSidebarLayout(previews: previews)
     let host = NSHostingView(rootView: PingTopTargetGroupsPanel(store: store) {}.background(.background))
     let window = NSWindow(
         contentRect: CGRect(origin: .zero, size: availableSize), styleMask: .borderless,
@@ -604,6 +940,41 @@ private func testPingTopTargetGroupsLayout(availableSize: NSSize, previews: URL?
 }
 
 @MainActor
+private func testGroupSidebarLayout(previews: URL?) async throws {
+    let fixture = try PingTopTargetGroupFixture()
+    defer { fixture.cleanUp() }
+    let store = PingTopStore(targetGroupsFile: fixture.file)
+    store.addTargetsFromText((0..<355).map { "198.18.\($0 / 250).\($0 % 250 + 1)" }.joined(separator: "\n"))
+    try store.saveTargetGroup(named: "华东机房组IDC服务器")
+    let group = store.targetGroups[0]
+    let size = NSSize(width: 244, height: 400)
+    let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless,
+                          backing: .buffered, defer: false)
+    window.appearance = NSAppearance(named: .aqua)
+    let host = NSHostingView(rootView: PingTopSidebar(store: store, manage: {}, didSelect: { _ in })
+        .background(WorkbenchPalette.canvas))
+    window.contentView = host
+    for active in [false, true] {
+        if active { try store.selectTargetGroup(group) }
+        await settlePingTopLayout(host)
+        precondition(!window.isVisible && host.bounds.size == size)
+        precondition(store.totalCount == 355 && store.totalSent == 0)
+        try capturePingTop(host, in: previews, named: active ? "目标组-行尾菜单.png" : "目标组-常态.png")
+    }
+    for action in [PingTargetGroupPrompt.Action.rename, .delete] {
+        let prompt = PingTargetGroupPrompt(action, group: group)
+        if action == .rename { prompt.error = PingTopTargetGroupError.duplicateName.localizedDescription }
+        let form = NSHostingView(rootView: PingTargetGroupForm(store: store, prompt: prompt, close: {})
+            .padding(20).frame(width: 384).background(WorkbenchPalette.canvas))
+        window.contentView = form
+        window.setContentSize(form.fittingSize)
+        await settlePingTopLayout(form)
+        precondition(!window.isVisible && form.bounds.width == 384 && form.bounds.height <= 440)
+        try capturePingTop(form, in: previews, named: action == .rename ? "目标组-重名提示.png" : "目标组-删除确认.png")
+    }
+}
+
+@MainActor
 private func pingTopSubviews(_ view: NSView) -> [NSView] {
     [view] + view.subviews.flatMap(pingTopSubviews)
 }
@@ -620,7 +991,12 @@ private func settlePingTopLayout(_ view: NSView) async {
 @MainActor
 private func capturePingTop(_ view: NSView, in directory: URL?, named filename: String) throws {
     guard let directory else { return }
-    let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    let bitmap = NSBitmapImageRep(
+        bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width.rounded(.up)),
+        pixelsHigh: Int(view.bounds.height.rounded(.up)), bitsPerSample: 8, samplesPerPixel: 4,
+        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+    )!
+    bitmap.size = view.bounds.size
     view.cacheDisplay(in: view.bounds, to: bitmap)
     let png = bitmap.representation(using: .png, properties: [:])!
     try png.write(to: directory.appendingPathComponent(filename))

@@ -106,6 +106,10 @@ extension IPv4Configuration {
 }
 
 enum RunningBuild {
+    private static let trialIdentifier = "local.dylan.ip-switcher.minimal-v2"
+    static let isLocalTrial = Bundle.main.bundleIdentifier == trialIdentifier
+    static let storageDirectory = isLocalTrial ? trialIdentifier : "local.dylan.ip-switcher"
+    static let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "IP 快捷设置"
     static var version: String {
         let info = Bundle.main.infoDictionary ?? [:]
         return "\(info["CFBundleShortVersionString"] as? String ?? "未知")（构建 \(info["CFBundleVersion"] as? String ?? "未知")）"

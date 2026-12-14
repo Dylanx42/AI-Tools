@@ -62,9 +62,11 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     let quick = QuickEntry()
     let popover = NSPopover()
     private var quickChanges: AnyCancellable?
+    private var quickWindowActivation: AnyCancellable?
     private var quickOutsideLocal: Any?
     private var quickOutsideGlobal: Any?
     private var quickUpdateQueued = false
+    private var awaitingReactivation = false
     private var readingCatalog = false
     private(set) var catalog: [Service] = []
     private var loading = false
@@ -77,6 +79,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
     private var checking = false
     private var owned: OwnedRoute?
     private var routeStatus = "尚未核对"
+    private var managedRouteLabel = "路由尚未核对"
     private var lastTerminal: UUID?
     private var archived: OperationSnapshot?
     private var unread = false
@@ -118,6 +121,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         defaults.object(forKey: shortcutKey) == nil ? 0 : defaults.integer(forKey: shortcutKey)
     }
     func installHotKey(_ choice: Int) -> Bool {
+        guard !RunningBuild.isLocalTrial else { return false }
         guard shortcuts.indices.contains(choice) else { return choice == -1 }
         var ref: EventHotKeyRef?
         let id = EventHotKeyID(signature: OSType(0x49505357), id: 1)
@@ -141,7 +145,8 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         hotKeyAvailable = installHotKey(shortcutChoice)
     }
     @objc func chooseShortcut(_ sender: NSMenuItem) {
-        guard let choice = sender.representedObject as? Int, choice != shortcutChoice || !hotKeyAvailable else { return }
+        guard !RunningBuild.isLocalTrial, let choice = sender.representedObject as? Int,
+              choice != shortcutChoice || !hotKeyAvailable else { return }
         let old = shortcutChoice
         if let ref = hotKey { UnregisterEventHotKey(ref); hotKey = nil }
         if installHotKey(choice) {
@@ -179,28 +184,35 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             self, selector: #selector(accessibilityDisplayChanged(_:)),
             name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
         )
-        configureHotKey()
+        if !RunningBuild.isLocalTrial { configureHotKey() }
         refreshCatalog()
         bench.refreshDiagnosticInterfaces()
         readRoute()
         updateBadge()
         let arguments = CommandLine.arguments
-        if arguments.count == 3, arguments[1] == "--ping-group" {
-            do { try bench.pingTopStore.openSavedGroup(named: arguments[2]) }
-            catch { bench.pingTopStore.statusMessage = error.localizedDescription }
-            openWorkbench(tab: WorkbenchTab.pingTop.rawValue)
+        let pingTab = preparePingTopLaunch(store: bench.pingTopStore, localTrial: RunningBuild.isLocalTrial, arguments: arguments)
+        if RunningBuild.isLocalTrial {
+            bench.window.title = RunningBuild.displayName
         }
+        openWorkbench(tab: pingTab.rawValue)
     }
 
-    private func installMainMenu() {
+    func installMainMenu() {
         let mainMenu = NSMenu()
-        let appEntry = mainMenu.addItem(withTitle: "IP 快捷设置", action: nil, keyEquivalent: "")
-        let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "退出 IP 快捷设置", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        appMenu.insertItem(themeMenuItem(), at: 0)
-        appMenu.insertItem(iconMenuItem(), at: 1)
-        appMenu.insertItem(.separator(), at: 2)
+        let name = RunningBuild.displayName
+        let appEntry = mainMenu.addItem(withTitle: name, action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: name)
+        appMenu.addItem(themeMenuItem())
+        appMenu.addItem(iconMenuItem())
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "隐藏 " + name, action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: "隐藏其他", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(withTitle: "显示全部", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "退出 " + name, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appEntry.submenu = appMenu
+
         let editEntry = mainMenu.addItem(withTitle: "编辑", action: nil, keyEquivalent: "")
         let edit = NSMenu(title: "编辑")
         let undo = edit.addItem(withTitle: "撤销", action: #selector(undoTextEditing), keyEquivalent: "z")
@@ -216,7 +228,36 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         edit.addItem(withTitle: "粘贴", action: #selector(pasteFromEditMenu(_:)), keyEquivalent: "v").target = self
         edit.addItem(withTitle: "全选", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editEntry.submenu = edit
+
+        let viewEntry = mainMenu.addItem(withTitle: "视图", action: nil, keyEquivalent: "")
+        let view = NSMenu(title: "视图")
+        for tab in WorkbenchTab.allCases {
+            let item = view.addItem(withTitle: tab.title, action: #selector(selectMenuTab(_:)),
+                                    keyEquivalent: String(tab.rawValue + 1))
+            item.target = self
+            item.tag = tab.rawValue
+        }
+        view.addItem(.separator())
+        let fullScreen = view.addItem(withTitle: "进入全屏", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "")
+        viewEntry.submenu = view
+
+        let windowEntry = mainMenu.addItem(withTitle: "窗口", action: nil, keyEquivalent: "")
+        let window = NSMenu(title: "窗口")
+        let quickItem = window.addItem(withTitle: "打开菜单栏速览", action: #selector(openQuick), keyEquivalent: "i")
+        quickItem.keyEquivalentModifierMask = [.command, .shift]
+        quickItem.target = self
+        window.addItem(.separator())
+        window.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: "最小化", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: "缩放", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        window.addItem(.separator())
+        window.addItem(withTitle: "前置全部窗口", action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        windowEntry.submenu = window
         NSApp.mainMenu = mainMenu
+        NSApp.windowsMenu = window
+        // AppKit 挂载主菜单时可能将全屏快捷键改为 Fn-F，挂载后再完整绑定 ⌃⌘F。
+        fullScreen.keyEquivalent = "f"
+        fullScreen.keyEquivalentModifierMask = [.command, .control]
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
@@ -235,6 +276,10 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             return NSApp.keyWindow?.firstResponder?.undoManager?.canRedo == true
         case #selector(pasteFromEditMenu(_:)):
             return bench.canPasteTargetsHere || (NSApp.keyWindow?.firstResponder as? NSTextView)?.isEditable == true
+        case #selector(selectMenuTab(_:)):
+            return canRestoreWorkbench(in: NSApp)
+        case #selector(openQuick):
+            return popover.isShown || canRestoreWorkbench(in: NSApp)
         default:
             return true
         }
@@ -249,13 +294,42 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         }
     }
 
+    @objc private func selectMenuTab(_ sender: NSMenuItem) {
+        guard canRestoreWorkbench(in: NSApp) else { return }
+        bench.selectTab(sender.tag)
+        if workbenchNeedsRestore { restoreWorkbench() }
+    }
+
+    private func canRestoreWorkbench(in application: NSApplication) -> Bool {
+        !popover.isShown && bench.window.attachedSheet == nil && application.modalWindow == nil
+    }
+
+    private var workbenchNeedsRestore: Bool { bench.window.isMiniaturized || !bench.window.isVisible }
+
+    private func restoreWorkbench() {
+        if bench.window.isMiniaturized { bench.window.deminiaturize(nil) }
+        present()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if bench.window.isVisible {
-            bench.show()
-        } else {
-            openWorkbench(tab: bench.selectedTabIndex)
+        guard canRestoreWorkbench(in: sender) else { return false }
+        guard workbenchNeedsRestore && (bench.window.isMiniaturized || !flag) else { return true }
+        restoreWorkbench()
+        return false
+    }
+
+    func applicationDidResignActive(_ notification: Notification) { awaitingReactivation = true }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard awaitingReactivation, let application = notification.object as? NSApplication else { return }
+        awaitingReactivation = false
+        // Let AppKit restore existing windows and let a status-item click start its popover first.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, application.isActive, !application.isHidden, NSEvent.pressedMouseButtons == 0,
+                  application.keyWindow == nil, self.canRestoreWorkbench(in: application),
+                  self.workbenchNeedsRestore else { return }
+            self.restoreWorkbench()
         }
-        return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -267,12 +341,16 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         bench.jointStore.stopDiagnosis()
         ProcessRegistry.shared.terminateAll()
     }
-    func mountStatusItem() {
+    func mountStatusItem(localTrial: Bool = RunningBuild.isLocalTrial) {
         status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        status.autosaveName = localTrial ? "IPSwitcherMinimalV2StatusItem" : "IPSwitcherStatusItem"
+        status.behavior = []
+        status.isVisible = true
         status.button?.image = WorkbenchIconSelection.shared.current.statusImage()
-        status.button?.setAccessibilityLabel("IP 快捷设置")
+        status.button?.imagePosition = .imageLeading
+        status.button?.setAccessibilityLabel(RunningBuild.displayName)
         status.button?.target = self; status.button?.action = #selector(openQuick)
-        status.button?.toolTip = "IP 快捷设置 \(RunningBuild.version)\n\(RunningBuild.path)"
+        status.button?.toolTip = "\(RunningBuild.displayName) \(RunningBuild.version)\n\(RunningBuild.path)"
         popover.behavior = .transient
         popover.contentViewController = quick
         NotificationCenter.default.addObserver(self, selector: #selector(quickPopoverClosed(_:)),
@@ -363,6 +441,7 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
             if self.screen == .operation { self.monitor.refresh() }
         }
         bench.onRead = { [weak self] in self?.markRead() }
+        bench.onClosed = { [weak self] in self?.quickWindowActivation = nil }
         bench.onTabChanged = { [weak self] tab in
             if tab == 0 {
                 self?.markRead()
@@ -443,16 +522,21 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         readingRoute = true
         let ledger = monitor.ledger
         Task {
-            let (record, text) = await Task.detached(priority: .utility) {
+            let (record, text, label) = await Task.detached(priority: .utility) {
                 do {
-                    guard let r = try ledger.record() else { return (nil as OwnedRoute?, "无受管路由") }
-                    do { return (r, "\(r.intent.summary) · \(try ledger.state(r))") }
-                    catch { return (r, "内核状态未知，请稍后重新核对。") }
-                } catch { return (nil, "路由记录不可读，已阻止添加。") }
+                    guard let r = try ledger.record() else { return (nil as OwnedRoute?, "无受管路由", "无受管路由") }
+                    do {
+                        let state = try ledger.state(r)
+                        return (r, "\(r.intent.summary) · \(state)", state)
+                    } catch { return (r, "内核状态未知，请稍后重新核对。", "路由状态未知") }
+                } catch { return (nil, "路由记录不可读，已阻止添加。", "路由记录不可读") }
             }.value
             readingRoute = false
             if readRouteAgain { readRouteAgain = false; readRoute(); return }
-            owned = record; routeStatus = text; update()
+            owned = record
+            routeStatus = text
+            managedRouteLabel = label
+            update()
         }
     }
     private var readingRoute = false, readRouteAgain = false
@@ -475,16 +559,68 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         if service.wired, owned?.serviceKey == service.recoveryKey { return true }
         return checkpoint(service).map { $0 != service.config } ?? false
     }
+    // visibleFrame 排除了整个菜单栏，因此用完整屏幕和摄像头两侧的可用区域检查锚点。
+    static func canAnchorQuick(_ rect: NSRect, screen: NSRect, topLeft: NSRect?, topRight: NSRect?) -> Bool {
+        guard !rect.isEmpty, screen.contains(rect) else { return false }
+        guard let topLeft, let topRight else { return true }
+        return topLeft.contains(rect) || topRight.contains(rect)
+    }
+
+    private var quickStatusAnchor: NSStatusBarButton? {
+        guard let status, status.isVisible, let button = status.button, !button.isHiddenOrHasHiddenAncestor,
+              let window = button.window, window.isVisible, window.alphaValue > 0,
+              window.occlusionState.contains(.visible), let screen = window.screen else { return nil }
+        let bounds = button.bounds.intersection(button.visibleRect)
+        guard !bounds.isEmpty else { return nil }
+        let rect = window.convertToScreen(button.convert(bounds, to: nil))
+        return Self.canAnchorQuick(rect, screen: screen.frame, topLeft: screen.auxiliaryTopLeftArea,
+                                   topRight: screen.auxiliaryTopRightArea) ? button : nil
+    }
+
     @objc func openQuick() {
+        quickWindowActivation = nil
         if popover.isShown { popover.performClose(nil); return }
+        guard canRestoreWorkbench(in: NSApp) else {
+            NSApp.activate(ignoringOtherApps: true)
+            (NSApp.modalWindow ?? bench.window.attachedSheet)?.makeKeyAndOrderFront(nil)
+            NSSound.beep()
+            return
+        }
         refreshCatalog()
         bench.refreshDiagnosticInterfaces()
         readRoute()
         update()
-        if let button = status?.button {
-            popover.contentSize = quick.preferredContentSize
+        popover.contentSize = quick.preferredContentSize
+        if let button = quickStatusAnchor {
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-            if popover.isShown { trackQuickDismissal() }
+            if popover.isShown { trackQuickDismissal(); return }
+        }
+        restoreWorkbench()
+        // 后台唤起时，等工作台获得焦点再展示瞬态弹窗。
+        if bench.window.isVisible && !bench.window.isKeyWindow {
+            quickWindowActivation = NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification,
+                                                                          object: bench.window)
+                .first().receive(on: RunLoop.main).sink { [weak self] _ in self?.showWorkbenchQuick() }
+        } else {
+            showWorkbenchQuick()
+        }
+    }
+
+    private func showWorkbenchQuick() {
+        guard canRestoreWorkbench(in: NSApp) else { return }
+        if bench.window.isVisible, let view = bench.window.contentView {
+            // 标题栏也可能计入 visibleRect，锚点必须落在实际内容区内。
+            let area = view.visibleRect.intersection(view.convert(bench.window.contentLayoutRect, from: nil))
+            if area.width >= 48, area.height >= 48 {
+                let anchor = NSRect(x: area.maxX - 44, y: view.isFlipped ? area.minY + 12 : area.maxY - 36,
+                                    width: 24, height: 24)
+                popover.show(relativeTo: anchor, of: view, preferredEdge: view.isFlipped ? .maxY : .minY)
+            }
+        }
+        if popover.isShown {
+            trackQuickDismissal()
+        } else {
+            bench.showDiagnosticNotice("无法显示速览。请展开菜单栏折叠区域，或按住 ⌘ 将网络图标拖到右侧。")
         }
     }
 
@@ -754,7 +890,9 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         updateQuickOverview()
         bench.setCatalog(catalog, selected: selected, saved: saved)
         let subject = displayedService
-        bench.showCurrent(subject, matchingPreset: subject.flatMap(currentPreset))
+        let otherInterface = owned.map { $0.serviceKey != subject?.recoveryKey } ?? false
+        bench.showCurrent(subject, matchingPreset: subject.flatMap(currentPreset),
+                          managedRoute: otherInterface ? "本接口无受管路由" : managedRouteLabel)
         bench.restoreButton.isEnabled = !busy && canRestore(subject)
         bench.routeUndo.isEnabled = !busy && subject?.wired == true && owned != nil && owned?.serviceKey == subject?.recoveryKey
         bench.detailText.stringValue = "\(RunningBuild.version) · \(RunningBuild.path)\n路由记录　\(routeStatus)"
@@ -974,15 +1112,17 @@ func copyIPv4Parameters(_ service: Service, to pasteboard: NSPasteboard) -> Bool
         let menu = NSMenu()
         menu.addItem(themeMenuItem())
         menu.addItem(iconMenuItem())
-        menu.addItem(.separator())
-        for (index, entry) in shortcuts.enumerated() {
-            let item = menu.addItem(withTitle: entry.0, action: #selector(chooseShortcut(_:)), keyEquivalent: "")
-            item.target = self; item.representedObject = index; item.state = shortcutChoice == index && hotKeyAvailable ? .on : .off
+        if !RunningBuild.isLocalTrial {
+            menu.addItem(.separator())
+            for (index, entry) in shortcuts.enumerated() {
+                let item = menu.addItem(withTitle: entry.0, action: #selector(chooseShortcut(_:)), keyEquivalent: "")
+                item.target = self; item.representedObject = index; item.state = shortcutChoice == index && hotKeyAvailable ? .on : .off
+            }
+            let off = menu.addItem(withTitle: "关闭快捷键", action: #selector(chooseShortcut(_:)), keyEquivalent: "")
+            off.target = self; off.representedObject = -1
         }
-        let off = menu.addItem(withTitle: "关闭快捷键", action: #selector(chooseShortcut(_:)), keyEquivalent: "")
-        off.target = self; off.representedObject = -1
         menu.addItem(.separator())
-        menu.addItem(withTitle: "退出 IP 快捷设置", action: #selector(quit), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "退出 " + RunningBuild.displayName, action: #selector(quit), keyEquivalent: "").target = self
         return menu
     }
 
@@ -1039,7 +1179,7 @@ enum IPSwitcher {
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
-        app.setActivationPolicy(.accessory)
+        app.setActivationPolicy(.regular)
         withExtendedLifetime(delegate) { app.run() }
     }
 }
