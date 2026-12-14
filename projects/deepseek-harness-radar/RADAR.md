@@ -2,7 +2,7 @@
 
 > **用途**：长期跟踪 DeepSeek Harness 官方与插件生态；本文件只维护“当前状态”，每日历史看 `history/YYYY-MM.md`。  
 > **当前策略**：只观察 / 比较 / 记录，不安装、下载或运行第三方插件。  
-> **最后整理**：2026-12-13  
+> **最后整理**：2026-12-14  
 > **迁移到 AI-Tools**：2026-08-29
 >
 > **审计范围**：12-13 恢复同步并更新已复核的官方主线；10-08 至 11 月末历史仍有缺口。未更新的社区项目行保留 9 月历史快照（等级与成熟度不代表当前版本已验证），须逐项重审。见 [12 月历史](history/2026-12.md)。
@@ -28,7 +28,7 @@
 
 | 项目 / 方向 | 当前判断 | 成熟度 | 最近实质变化 | 下一观察点 |
 |---|---|---|---|---|
-| 官方 Agent Teams / Subagent Runtime | P0；0.3.0 统一 Agent 创建/恢复 API，实验性续跑和任务树扩展控制面；旧插件契约须重新验证 | 官方实验性 / RC | 0.3.0-alpha.1 移除旧 factory 与声明式 agents，改 ctx.agents；0.3.0-rc.1 汇总续跑/时间线等能力 | cold resume、幂等、ownership/settlement、取消、跨 surface 与授权继承 |
+| 官方 Agent Teams / Subagent Runtime | P0；统一 Agent API 与实验性续跑；rc.1 并发资源耗尽及续跑崩溃循环报告待核 | 官方实验性 / RC | 12-13 #15506 Windows 单报告 ExternalEntityTable OOM；rc.2 未明确声明修复 | cold resume、幂等、资源释放、恢复退避/上限、ownership/settlement、授权继承 |
 | dsh-agent-teams | 社区较成熟的 Leader + Persistent Worker + staged approval；需要重新对齐 0.1.5 Agent/Inbox/Session V3，并与 0.1.6 官方 Agent-Team integration seam 对照 | 可尝鲜 / 需版本匹配 | 官方 0.1.6 Alpha 暴露 Agent Team profile × ACP/JSONL 组合失败，说明“官方实验包”本身也不能作为互操作基准 | rc.2 / alpha.1 实际 boot/复杂任务、one-shot 互操作、与官方 Agent Teams contract 收敛程度 |
 | Conductor / Agent orchestration | 多 Agent 编排、依赖与协调；官方 Agent control surface 越来越完整，但等待/恢复与 persistence/surface 互操作仍是关键缺口 | 实验性 | 0.1.6 Alpha 官方 Agent Team profile 在 ACP + JSONL create 阶段出现 integration failure | 状态管理、等待/唤醒、故障恢复、成本可观察性、V3 cold resume、跨 surface persistence |
 | iterate-plugin / 自治闭环 | plan → review → fix → verify → loop | 实验性 / 可尝鲜 | 已形成 dry-run/meta-review/自动停止思路 | 自动停止、错误累积、长期任务表现 |
@@ -37,8 +37,8 @@
 
 | 项目 / 方向 | 当前判断 | 成熟度 | 最近实质变化 | 下一观察点 |
 |---|---|---|---|---|
-| 官方 DSH | **主观察 RC：0.3.0-rc.1；上一代对照：0.2.2-rc.5。生产稳定基线待重新评定。** | RC / 未独立回归 | 2026-12-12 首个 0.3.0 RC，汇总自 0.2.2-rc.5 的变化 | Agent/Session API 迁移、恢复、第三方 exact-pairing、Desktop/Remote、连接器授权 |
-| Session V4 / migration & compaction / scalability | P0 风险主线（本表为官方状态索引）；历史 writer/reader、迁移、压缩问题待重新验证；缓存改善不等同于 API 分页修复 | RC / 完整性及规模待验证 | #15383：1150 Session、22 workspace；旧 RC 列表约 1.42 MB 解码，作者确认 0.2.3-alpha.1 缓存改善，分页与范围仍待处理 | strict cold reopen、compaction progress、恢复幂等、workspace-scoped 分页、归档与子代理过滤 |
+| 官方 DSH | **主观察 RC：0.3.0-rc.2；直接对照 rc.1，上一代对照 0.2.2-rc.5。生产基线待评定。** | RC / 未独立回归 | 12-14 rc.2 修复旧 agents Profile 启动失败，新增 Computer Use 配置与签名辅助程序 | Agent/Session API 迁移、恢复、第三方 exact-pairing、Desktop/Remote、连接器授权 |
+| Session V4 / migration & compaction / scalability | P0；缓存优化不等于分页修复；客户端投影可出现 silent false negative | RC / 完整性及规模待验证 | 12-14 #15582 rc.1 Windows 单作者复现：workspace 34→33，磁盘及日志正常，禁用第三方客户端插件仍复现；#15383 列表规模 | strict cold reopen、compaction progress、恢复幂等、分页、客户端 membership 一致性 |
 | 官方 DeepSeek Provider | Provider/模型探测继续成熟；此前 `llm-pi-ai` 无效配置导致整个模型设置入口消失的问题已在 0.1.5 RC release notes 明确修复 | RC | `0.1.5-rc.1` 新增 DeepSeek-V41-Flash 默认模型、任意历史 system prompt update；修复失效 pi-ai 配置吞掉模型设置入口，并加强 Base URL 校验 | reasoning token accounting、Gateway dialect、模型 capability negotiation、默认模型切换影响 |
 | Codex / ChatGPT Provider | 社区 Codex provider 已出现 `0.1.5-rc.2` exact-pairing，并有项目声称继续覆盖 `0.1.6-alpha.1`；仍需真实账户/请求与 Session 恢复证据 | Community Alpha / 可尝鲜但需版本匹配 | `relay-dsh-plugin-codex 0.2.3` 声称同时验证 0.1.5-rc.2 与 0.1.6-alpha.1 durable/live Assistant stream、persistence response shape 与 settlement metadata | real-account acceptance、Session recovery/compaction、认证稳定性、0.1.6 integration drift |
 | 多模型 Router | 按任务复杂度切模型 / Provider；reasoning token accounting 已成为长期会话路由的新约束 | 早期实验 | 0.1.6 Alpha compaction 报告显示 reasoning model 不能只按总 maxTokens 估算 summarizer 可用输出 | fallback、成本/质量数据、reasoning/output budget、能力探测自动路由 |
@@ -51,7 +51,7 @@
 | Compatibility / Upgrade Skills / upstream-radar | “版本匹配”远远不足；兼容 gate 已扩大为 install/platform → bundle/peer topology → Profile/Preset migration → Host/Client RPC → assistant stream/tool/MCP → Session migration/cold recovery/writer integrity | 实验性→正在成型 | 0.1.6-alpha.1 官方包族自身出现缺 `dsh.bundle` 与 duplicate `dsh-scope` identity 问题，证明 package topology 必须成为一级 gate | exact version card；bundle manifest；physical dependency identity；writer integrity；Host RPC；V3 corpus；clean vs in-place upgrade |
 | Plugin Web/RPC extension seam | 0.1.5 RC 出现公开 `connection.rpc.handle()` 系统性失败：第三方 Web/RPC channel 无法注册，POST 落到 SPA fallback 405；agent-side tools可仍正常，容易形成“半兼容”假象 | RC Plugin ABI 回归 | 公开报告已涉及 dsh-mnemon、dsh-vision-router；rc.2 release notes 未声明修复 | rc.2 / alpha.1 exact-tag real-host；authenticated RPC round-trip；Panel/Sidebar 扩展面是否收敛 |
 | Doctor / Plugin Clinic | 插件故障诊断与恢复；0.1.6 package topology 让“能 import”不再等于“能作为 profile bundle boot” | 可尝鲜 | 0.1.6-alpha.1 computer-use bundle 缺 manifest 的社区复核指出部分 boot-check 可假绿灯 | bundle manifest、peer duplication、V3/旧 preset/RPC 自动诊断、与 Market 整合 |
-| Index / Profile / Distribution | Harness + Plugins 组合成 Agent Profile / Distribution；必须同时管理持久 schema 与 package/bundle/peer topology | 早期 | 0.1.6-alpha.1 新 loader 严格 bundle contract 与已发布官方包 metadata 不一致，可按文档安装后直接 boot fail | bundle schema 预检、peer identity、preset migration、V3 migration、升级/回滚 |
+| Index / Profile / Distribution | 旧 agents 配置启动失败获 rc.2 官方修复声明；rc.1 插件管理后 bundle inventory 静默缩减报告待核 | RC / 兼容风险 | 12-14 #15554 macOS 单报告 bundle 36→19；rc.2 未明确声明修复该问题 | 升级/启停前后 inventory、配置事务、bundle schema、peer identity、回滚与冷恢复 |
 | Web fetch / Proxy SSRF boundary | 0.1.5 支持全局 HTTP(S) proxy，但代理分支 hostname public-address resolution/pinning 风险仍待官方处置 | RC 风险 / 待官方处置 | 2026-09-09 社区报告；rc.1 tag 复核可见 proxied branch 直接 `requestVia` | rc.2/0.1.6 是否变化；proxy-side DNS policy/allowlist；NO_PROXY/企业代理语义 |
 | Storage JSON legacy bootstrap | 0.1.5-alpha.1 有 legacy bootstrap record key 未校验导致 path traversal / arbitrary write 的公开报告；暂未见明确修复结论 | 待确认安全风险 | 2026-09-09 新报告 | 0.1.6 代码核验、官方安全响应、legacy migration 默认可达性 |
 | oh-my-dsh | DSH Distribution 层探索 | 很早期 | 社区 upgrade/compat 方法已覆盖 RC/Alpha 多走廊 | 持续维护、0.1.6 package topology、真实降复杂度能力 |
@@ -114,11 +114,13 @@
 | 2026-12-11 | [0.3.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-alpha.1) | ctx.agents / SessionData 重构、配置热载修复、MCP 导入 |
 | **2026-12-12** | **[0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)** | **主观察 RC；官方连接器、MCP lazy、Remote 鉴权、Git 插件源、实验性续跑/任务树；非生产认证** |
 
+| **2026-12-14** | **[0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)** | **主观察 RC；旧 agents Profile 启动修复、Computer Use 配置与辅助程序签名；未独立回归** |
+
 ## 当前长期主线
 
 1. **动态能力暴露**：Anchoring、Tool Schema、MCP Lazy、Context/Persona Router、dynamic system prompt / KV-cache-preserving capability；sandbox escalation 字段是否按 Session capability 动态投影。
 2. **多 Agent 治理**：Agent Teams、Subagent durable relation、Agent ownership / Inbox、跨 surface/persistence create→prompt→persist→cold resume、nested waiting/continuation、Steer、usage/成本。
-3. **版本兼容基线**：主观察 RC **0.3.0-rc.1**，上一代对照 **0.2.2-rc.5**；生产基线待评定。重点验证 ctx.agents、SessionData、插件来源与授权、MCP lazy、cold resume 与第三方 exact-pairing。
+3. **版本兼容基线**：主观察 RC **0.3.0-rc.2**，上一代对照 **0.2.2-rc.5**；生产基线待评定。重点验证 ctx.agents、SessionData、插件来源与授权、MCP lazy、cold resume 与第三方 exact-pairing。
 4. **Runtime / Security**：Session migration/lock/compaction/writer correctness、reasoning-token budget、MCP fault isolation、sandbox schema projection、proxy/web-fetch SSRF、storage migration path safety。
 5. **插件生命周期**：Market、Doctor、upgrade skill、rollback、diagnostics、供应链与 Profile/Distribution；新增 package physical identity / bundle manifest 检查。
 6. **前端 Runtime 平台化**：官方 Sidebar 与 TUI/Web/Desktop/Browser/Computer-use 的第三方 Runtime、native packaging 与 Session 生命周期逐渐重叠。
@@ -130,7 +132,7 @@
 3. dsh-mcp-lazy + MCP Runtime fault isolation
 4. 官方 Agent Teams vs dsh-agent-teams / Agent ownership / Inbox / cross-surface persistence
 5. dsh-context 与 SessionData / Agent API compatibility
-6. **0.3.0-rc.1 Session migration/writer/compaction/scalability + Agent API/恢复 correctness**
+6. **0.3.0-rc.2 Session migration/writer/compaction/scalability + Agent API/恢复 correctness（rc.1 回归对照）**
 7. dsh-market + Doctor / Compatibility / dsh-plugin-upgrade
 8. Web fetch / Proxy / Storage security boundary
 9. Codex / ChatGPT Provider exact-pairing 与真实请求恢复
