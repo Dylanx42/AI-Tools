@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AssemblyName>WinNetworkWorkbench.Core</AssemblyName>
+    <RootNamespace>WinNetworkWorkbench.Core</RootNamespace>
+    <Version>2.5.0</Version>
+  </PropertyGroup>
+</Project>

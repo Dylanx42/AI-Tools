@@ -9,6 +9,7 @@
 | 项目 | 类型 | 做什么 |
 | --- | --- | --- |
 | [mac-ip-switcher](./projects/mac-ip-switcher/) | macOS 菜单栏 | 2.4.0 网络工作台，支持网络配置、批量 Ping 上线核对与交接、路径追踪、端口检测、综合诊断和菜单栏速览 |
+| [win-ip-switcher](./projects/win-ip-switcher/) | Windows 托盘应用 | 2.5.0-beta.1 Windows 网络工作台，完整适配网卡/预设/受管路由、免管理员批量 Ping 上线核对、路径追踪、端口检测、综合诊断与托盘速览（支持单文件免安装打包） |
 | [codex-quota-bar](./projects/codex-quota-bar/) | macOS 菜单栏 | 看 Codex 额度还剩多少 |
 | [deepseek-harness-radar](./projects/deepseek-harness-radar/) | 观察笔记 | 跟踪 DeepSeek Harness 官方和插件生态 |
 | [racktool](./projects/racktool/) | Excel 工具 | 机柜表读取、核对和本地驾驶舱 |
@@ -25,6 +26,7 @@
 ├── .github/workflows/     # 只在对应项目改动时跑的检查
 └── projects/
     ├── mac-ip-switcher/
+    ├── win-ip-switcher/
     ├── codex-quota-bar/
     ├── deepseek-harness-radar/
     ├── racktool/
