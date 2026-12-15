@@ -2,13 +2,31 @@
 
 这是我自己的小工具仓库。每个工具单独放在 `projects/` 下面，互不影响。
 
-想用哪个，点进对应目录看它自己的 README 即可。GitHub 上的 `main` 是正式版本。
+想安装工具，先看下方下载表；想看源码、用法或构建步骤，进入对应项目的 README。
+
+`main` 是各工具已合并的源码，不代表已经发布。可下载的版本以该工具的 Release 为准。
+
+## 下载与试用
+
+| 工具 | 平台 | 正式版或已发布版本 | 试用版 |
+| --- | --- | --- | --- |
+| IP 快捷设置 · Mac | macOS | [2.3.0 正式版（DMG）](https://github.com/Dylanx42/AI-Tools/releases/tag/mac-ip-switcher-v2.3.0) | [2.5.0-beta.1（DMG）](https://github.com/Dylanx42/AI-Tools/releases/tag/mac-ip-switcher-v2.5.0-beta.1) |
+| IP 快捷设置 · Windows | Windows | 尚未正式发布 | [移植 PR #59（未合并，不是官方安装包）](https://github.com/Dylanx42/AI-Tools/pull/59) |
+| RackTool Skill | Agent Skill | [2026.12.04.1 发布页](https://github.com/Dylanx42/AI-Tools/releases/tag/racktool-skill-v2026.12.04.1) | 见项目 README |
+
+其他工具请从下方项目表查看对应 README。DeepSeek Harness Radar 是观察报告，直接看[跟踪面板](projects/deepseek-harness-radar/RADAR.md)。
+
+## 发版约定
+
+- 各工具独立编号，用项目名前缀区分 Git 标签，例如 `mac-ip-switcher-v2.3.0`。试用版标记为 GitHub Pre-release，不需要单独建 Beta 分支。
+- 代码合并不等于发版。发布时从已核验的提交构建，在对应 Release 附上验过的安装包、SHA-256 和验证范围，然后更新上方链接。
+- 对外分享对应工具的具体 Release 或安装包链接，不用仓库级 `/releases/latest` 作为多工具下载入口。
 
 ## 里面有什么
 
 | 项目 | 类型 | 做什么 |
 | --- | --- | --- |
-| [mac-ip-switcher](./projects/mac-ip-switcher/) | macOS 菜单栏 | 2.4.0 网络工作台，支持网络配置、批量 Ping 上线核对与交接、路径追踪、端口检测、综合诊断和菜单栏速览 |
+| [mac-ip-switcher](./projects/mac-ip-switcher/) | macOS 菜单栏 | 网络工作台，支持网络配置、批量 Ping 上线核对与交接、路径追踪、端口检测、综合诊断和菜单栏速览 |
 | [codex-quota-bar](./projects/codex-quota-bar/) | macOS 菜单栏 | 看 Codex 额度还剩多少 |
 | [deepseek-harness-radar](./projects/deepseek-harness-radar/) | 观察笔记 | 跟踪 DeepSeek Harness 官方和插件生态 |
 | [racktool](./projects/racktool/) | Excel 工具 | 机柜表读取、核对和本地驾驶舱 |
