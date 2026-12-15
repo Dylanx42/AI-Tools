@@ -1,0 +1,48 @@
+name: win-ip-switcher
+
+on:
+  push:
+    paths:
+      - "projects/win-ip-switcher/**"
+      - ".github/workflows/win-ip-switcher.yml"
+  pull_request:
+    paths:
+      - "projects/win-ip-switcher/**"
+      - ".github/workflows/win-ip-switcher.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: projects/win-ip-switcher
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Run unit tests and debug self-check
+        run: ./test.ps1
+
+      - name: Build single-file portable package
+        run: ./build.ps1 -PortableZip
+
+      - name: Upload portable Windows package
+        uses: actions/upload-artifact@v4
+        with:
+          name: win-ip-switcher-portable-win-x64
+          path: |
+            projects/win-ip-switcher/dist/WinNetworkWorkbench-*-win-x64-portable.zip
+            projects/win-ip-switcher/dist/WinNetworkWorkbench-*-win-x64-portable.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
