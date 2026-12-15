@@ -2,7 +2,7 @@
 
 > **用途**：长期跟踪 DeepSeek Harness 官方与插件生态；本文件只维护“当前状态”，每日历史看 `history/YYYY-MM.md`。  
 > **当前策略**：只观察 / 比较 / 记录，不安装、下载或运行第三方插件。  
-> **最后整理**：2026-12-14  
+> **最后整理**：2026-12-15  
 > **迁移到 AI-Tools**：2026-08-29
 >
 > **审计范围**：12-13 恢复同步并更新已复核的官方主线；10-08 至 11 月末历史仍有缺口。未更新的社区项目行保留 9 月历史快照（等级与成熟度不代表当前版本已验证），须逐项重审。见 [12 月历史](history/2026-12.md)。
@@ -21,7 +21,7 @@
 | Anchored Standard / 动态 Tool Schema | 历史 Harness/Agent Scaffold 研究基线；不默认视为生产能力增强插件，trajectory fingerprint 不等于 Ability | 实验性研究 | 官方 0.3.0 RC 已提供按来源观察指令、有效 Prompt 与工具变化；机制重叠并非性能证明 | 同模型同 Harness Standard/Minimal/Anchored paired A/B、硬指标；历史 98/99/99 与 generic preset 分开，模型 cohort 分开 |
 | dsh-routing-suite | 任务分类 → persona/reasoning 路由 → 近距离 Context 注入；官方已提供“动态修改 system prompt 且不破坏 KV Cache”的模型能力面 | 实验性 | `0.1.5-rc.1` 正式收录 opt-in dynamic system-prompt update without KV-cache invalidation | 支持模型范围；cache hit / trajectory / persona A/B；routing-suite 是否复用官方 capability |
 | dsh-mcp-lazy | 按需暴露工具仍有研究价值；官方 0.3.0 RC 已提供 MCP 按需加载，第三方差异化待验证 | 历史可尝鲜 / 当前兼容未审 | 0.3.0-rc.1 官方连接器与 MCP lazy loading | 激活准确率、Schema 成本、required/optional fault isolation、官方机制替代范围 |
-| dsh-context | 多 Agent Context/拓扑观察；0.94.1 已针对 0.3.0-rc.1 重构冷会话折叠及文件能力探测，非仅版本声明 | 作者声明支持当前 RC / 独立回归待验 | 2026-12-12 v0.94.1：e5ee6fde、341c358a；worker/inline fold、projection cache、desktopFiles Remote | 冷会话投影与官方 trajectory 一致性、缓存失效、跨版本 RPC、真实任务回归 |
+| dsh-context | 多 Agent Context/拓扑观察；0.94.1 已适配 rc.1，0.95.3 补齐压缩/裁剪负向差值与注入输入摘要 | 作者/索引声明支持 rc.2 / 独立回归待验 | 12-14 v0.95.3：d7a50f3f、7c31de55；观测完整性改善，非能力增益 | 冷会话投影、缓存失效、分类差值守恒、官方 trajectory 对照 |
 | Minimal Harness / byte-stable prompt | 少工具、稳定前缀、压缩输出降低 Harness 干扰 | 实验性 | 官方 0.1.5 将动态 system prompt + KV-cache 保持推进到 RC | 可复现 benchmark；极简 prompt 与动态 prompt 能否同时保持 cache 与身份/约束稳定 |
 
 ## 🔥 P0｜Agent / Runtime
@@ -38,9 +38,9 @@
 | 项目 / 方向 | 当前判断 | 成熟度 | 最近实质变化 | 下一观察点 |
 |---|---|---|---|---|
 | 官方 DSH | **主观察 RC：0.3.0-rc.2；直接对照 rc.1，上一代对照 0.2.2-rc.5。生产基线待评定。** | RC / 未独立回归 | 12-14 rc.2 修复旧 agents Profile 启动失败，新增 Computer Use 配置与签名辅助程序 | Agent/Session API 迁移、恢复、第三方 exact-pairing、Desktop/Remote、连接器授权 |
-| Session V4 / migration & compaction / scalability | P0；缓存优化不等于分页修复；客户端投影可出现 silent false negative | RC / 完整性及规模待验证 | 12-14 #15582 rc.1 Windows 单作者复现：workspace 34→33，磁盘及日志正常，禁用第三方客户端插件仍复现；#15383 列表规模 | strict cold reopen、compaction progress、恢复幂等、分页、客户端 membership 一致性 |
+| Session V4 / migration & compaction / scalability | P0；列表范围、客户端投影及实验性搜索冷索引资源隔离待验证 | RC / 完整性及规模待验证 | 12-15 #15693 rc.2 macOS 单报告：186 日志、约 2.24 GiB 解压，搜索超时后重试并 OOM；#15582 投影 false negative | strict cold reopen、compaction、分页、membership、索引峰值内存、取消传播与重试去重 |
 | 官方 DeepSeek Provider | Provider/模型探测继续成熟；此前 `llm-pi-ai` 无效配置导致整个模型设置入口消失的问题已在 0.1.5 RC release notes 明确修复 | RC | `0.1.5-rc.1` 新增 DeepSeek-V41-Flash 默认模型、任意历史 system prompt update；修复失效 pi-ai 配置吞掉模型设置入口，并加强 Base URL 校验 | reasoning token accounting、Gateway dialect、模型 capability negotiation、默认模型切换影响 |
-| Codex / ChatGPT Provider | 社区 Codex provider 已出现 `0.1.5-rc.2` exact-pairing，并有项目声称继续覆盖 `0.1.6-alpha.1`；仍需真实账户/请求与 Session 恢复证据 | Community Alpha / 可尝鲜但需版本匹配 | `relay-dsh-plugin-codex 0.2.3` 声称同时验证 0.1.5-rc.2 与 0.1.6-alpha.1 durable/live Assistant stream、persistence response shape 与 settlement metadata | real-account acceptance、Session recovery/compaction、认证稳定性、0.1.6 integration drift |
+| Codex / ChatGPT Provider | 官方/社区委派路线继续演进；OAR 新版原生 Antigravity 支持为社区候选，不是官方已发布能力 | 社区自测 / 独立回归待验 | 12-15 #15673 rc.2 OAR 0.154.0 补丁，作者报告 Codex 与 Antigravity 三路线通过；12-14 master #10399 pi-ai 1.10.0 | 上游合并、真实账户、权限、one-shot settlement、元数据、跨版本回归 |
 | 多模型 Router | 按任务复杂度切模型 / Provider；reasoning token accounting 已成为长期会话路由的新约束 | 早期实验 | 0.1.6 Alpha compaction 报告显示 reasoning model 不能只按总 maxTokens 估算 summarizer 可用输出 | fallback、成本/质量数据、reasoning/output budget、能力探测自动路由 |
 
 ## 👀 P1｜插件基础设施 / Security
@@ -62,7 +62,7 @@
 |---|---|---|---|---|
 | dsh-cc-ecosystem | 官方已支持导入 Codex/Claude Code MCP，不能等同完整插件/Mods 兼容；社区差异化待验证 | 历史早期 / 当前未审 | 0.3.0-rc.1 官方 MCP 导入及连接器 | 真实 hooks/skills/mods/agent API 能力矩阵与 exact-pairing |
 | BrowserSkill | 浏览器登录态 + browser tools / 人工接管；0.1.6 官方 browser-use 已暴露 package identity 与 MCP fault-isolation 问题 | 可尝鲜 / Alpha integration 风险 | 0.1.6-alpha.1 Playwright MCP 首连失败可中止整个 Session；browser-use runtime duplicate `dsh-scope` 可破坏多 Session | 权限、安全、MCP fault containment、scope identity、Session lifecycle |
-| SSH / Remote / Ops | DSH 向通用 Agent Runtime 延伸 | 分散 / 可尝鲜 | 0.1.5 RC 将 proxy、Session lock、Agent cold delivery 合并进候选版 | 凭证、安全、审计、代理语义、最小权限、第三方 Remote extension seam |
+| SSH / Remote / Ops | 官方远程鉴权已扩展；重连后审批恢复存在活性风险，非已证实权限绕过 | RC / 第三方未审 | 12-15 #15679 rc.2 单报告：旧审批卡提交被 peer 校验拒绝，Host 继续等待 | 重连审批失效/重绑定、取消、凭证、安全审计、最小权限 |
 | Memory / Soul | 跨 Workspace Memory / 身份 / 检索注入仍有价值，但 V3 严格迁移已证明第三方 durable event 会反向影响历史可加载性 | 实验性 / 需严格 durable-event contract | `dsh-evolve v0.5.2` 修复 notice 注入缺 `source.summary`；旧 Harness 宽松、0.1.5 V3 migration 严格 | V3 event schema；注入 metadata；误记/污染；迁移前审计与修复 |
 
 ## 👀 P1｜Web / TUI / Desktop
