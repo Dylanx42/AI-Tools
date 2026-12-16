@@ -5,34 +5,30 @@
     Title="网络工作台 · WinUI 3">
     <Window.SystemBackdrop><MicaBackdrop/></Window.SystemBackdrop>
     <Grid x:Name="Root" Loaded="OnLoaded">
-        <NavigationView x:Name="Nav" IsBackButtonVisible="Collapsed" IsSettingsVisible="True"
-            IsPaneToggleButtonVisible="True" OpenPaneLength="198" CompactPaneLength="48"
-            PaneDisplayMode="Auto" ExpandedModeThresholdWidth="930" CompactModeThresholdWidth="640"
-            PaneTitle="网络工作台" IsPaneOpen="True" SelectionChanged="Navigate">
-            <NavigationView.MenuItems>
-                <NavigationViewItem Tag="0" Content="网络概览" ToolTipService.ToolTip="网络概览  Ctrl+1">
-                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE968;"/></NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Tag="1" Content="批量 Ping" ToolTipService.ToolTip="批量 Ping  Ctrl+2">
-                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D9;"/></NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Tag="2" Content="路径追踪" ToolTipService.ToolTip="路径追踪  Ctrl+3">
-                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE707;"/></NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Tag="3" Content="本机端口" ToolTipService.ToolTip="本机端口  Ctrl+4">
-                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE774;"/></NavigationViewItem.Icon>
-                </NavigationViewItem>
-                <NavigationViewItem Tag="4" Content="综合诊断" ToolTipService.ToolTip="综合诊断  Ctrl+5">
-                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D5;"/></NavigationViewItem.Icon>
-                </NavigationViewItem>
-            </NavigationView.MenuItems>
-            <NavigationView.PaneFooter>
-                <StackPanel x:Name="Footer" Margin="20,0,10,14" Spacing="4">
-                    <TextBlock Text="WinUI 3  ·  本地版" FontWeight="SemiBold" FontSize="12"/>
-                    <TextBlock Text="网络配置只读" Style="{StaticResource SmallLabel}"/>
-                </StackPanel>
-            </NavigationView.PaneFooter>
-            <Grid Padding="26,22,26,16" RowDefinitions="Auto,Auto,*" RowSpacing="12" MaxWidth="1440">
+        <SplitView x:Name="Sidebar" DisplayMode="CompactInline" IsPaneOpen="True"
+            OpenPaneLength="200" CompactPaneLength="56"
+            PaneBackground="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <SplitView.Pane>
+                <Grid RowDefinitions="Auto,*,Auto" Padding="4,8">
+                    <Grid ColumnDefinitions="48,*" Height="40">
+                        <Button x:Name="SidebarToggle" Width="44" Height="36" Padding="0"
+                            HorizontalAlignment="Center" VerticalAlignment="Center"
+                            AutomationProperties.AutomationId="SidebarToggle" Click="ToggleSidebar">
+                            <FontIcon Glyph="&#xE700;" FontSize="16"/>
+                        </Button>
+                        <TextBlock x:Name="SidebarTitle" Grid.Column="1" Text="网络工作台"
+                            Margin="8,0,0,0" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    </Grid>
+                    <ListView x:Name="MainNavigation" Grid.Row="1" Margin="0,8,0,0"
+                        AutomationProperties.Name="主要页面" SelectionMode="Single"
+                        SelectionChanged="NavigationChanged"/>
+                    <ListView x:Name="SettingsNavigation" Grid.Row="2"
+                        AutomationProperties.Name="设置导航" SelectionMode="Single"
+                        SelectionChanged="NavigationChanged"/>
+                </Grid>
+            </SplitView.Pane>
+            <Grid x:Name="MainContent" Padding="26,22,26,16" RowDefinitions="Auto,Auto,*"
+                RowSpacing="12" SizeChanged="ContentSizeChanged">
                 <Grid ColumnDefinitions="*,Auto,Auto" ColumnSpacing="8">
                     <TextBlock x:Name="Heading" Style="{StaticResource TitleTextBlockStyle}" Text="网络概览" VerticalAlignment="Center"/>
                     <Button x:Name="QuickButton" Grid.Column="1" Click="ShowQuick" ToolTipService.ToolTip="速览  Ctrl+Shift+I">
@@ -103,23 +99,27 @@
                         <Button Grid.Column="1" Content="添加" Click="AddTargets" VerticalAlignment="Center"/>
                         <Button Grid.Column="2" Content="本机回环" Click="AddLoopback" VerticalAlignment="Center"/>
                     </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="RunPing" Click="StartPause" Content="开始监控" Style="{StaticResource AccentButtonStyle}"/>
-                        <Button x:Name="EndPing" Click="StopPing" Content="停止" IsEnabled="False"/>
-                        <Button x:Name="ClearPing" Click="ResetPing" Content="清空列表"/>
-                        <Button x:Name="ExportPing" Click="SavePing" Content="导出 CSV"/>
-                        <Button x:Name="MorePing" Content="更多">
+                    <StackPanel x:Name="PingActions" Orientation="Horizontal" Spacing="8">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="RunPing" Click="StartPause" Content="开始监控" Style="{StaticResource AccentButtonStyle}"/>
+                            <Button x:Name="EndPing" Click="StopPing" Content="停止" IsEnabled="False"/>
+                            <Button x:Name="ClearPing" Click="ResetPing" Content="清空列表"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button x:Name="ExportPing" Click="SavePing" Content="导出 CSV"/>
+                            <Button x:Name="MorePing" Content="更多">
                             <Button.Flyout><MenuFlyout>
                                 <MenuFlyoutItem Text="导出 Markdown" Tag="md" Click="SavePing"/>
                                 <MenuFlyoutItem Text="导出 JSON" Tag="json" Click="SavePing"/>
                                 <MenuFlyoutItem Text="标记核对起点" Click="MarkPing"/>
                                 <MenuFlyoutItem Text="清除核对起点" Click="UnmarkPing"/>
                             </MenuFlyout></Button.Flyout>
-                        </Button>
+                            </Button>
+                        </StackPanel>
                     </StackPanel>
                     <TextBlock x:Name="PingStatus" Style="{StaticResource SmallLabel}" Text="添加目标后开始监控。"/>
                     <Border Style="{StaticResource Surface}">
-                        <Grid ColumnDefinitions="*,*,*,*" ColumnSpacing="10">
+                        <Grid x:Name="PingMetrics" ColumnDefinitions="*,*,*,*" RowDefinitions="Auto,Auto" ColumnSpacing="10">
                             <StackPanel Spacing="5"><TextBlock Text="在线 / 总数" Style="{StaticResource SmallLabel}"/><TextBlock x:Name="Online" Text="0 / 0" Style="{StaticResource Metric}"/></StackPanel>
                             <StackPanel Grid.Column="1" Spacing="5"><TextBlock Text="累计发送" Style="{StaticResource SmallLabel}"/><TextBlock x:Name="Sent" Text="0" Style="{StaticResource Metric}"/></StackPanel>
                             <StackPanel Grid.Column="2" Spacing="5"><TextBlock Text="丢包率" Style="{StaticResource SmallLabel}"/><TextBlock x:Name="Loss" Text="—" Style="{StaticResource Metric}"/></StackPanel>
@@ -138,6 +138,11 @@
                             <x:String>全部目标</x:String><x:String>在线</x:String><x:String>零丢包</x:String><x:String>待复核</x:String><x:String>异常</x:String>
                         </ComboBox>
                     </Grid>
+                    <StackPanel Orientation="Horizontal" Spacing="8">
+                        <Button x:Name="PrevPing" Content="上一页" Click="ChangePingPage"/>
+                        <TextBlock x:Name="PingPageInfo" VerticalAlignment="Center"/>
+                        <Button x:Name="NextPing" Content="下一页" Click="ChangePingPage"/>
+                    </StackPanel>
                     <StackPanel x:Name="PingTable" Spacing="6"/>
                 </StackPanel>
                 <StackPanel x:Name="TracePage" Visibility="Collapsed" Spacing="14">
@@ -207,6 +212,6 @@
                 </Grid>
                 </ScrollViewer>
             </Grid>
-        </NavigationView>
+        </SplitView>
     </Grid>
 </Window>

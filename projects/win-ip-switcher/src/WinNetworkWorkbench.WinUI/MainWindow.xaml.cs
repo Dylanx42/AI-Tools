@@ -25,7 +25,7 @@ public sealed partial class MainWindow : Window
     private readonly Flyout _quick = new();
     private readonly ThemeSettings _themeSettings;
     private bool _ready, _closing, _dialog, _reading;
-    private int _page;
+    private int _page = -1;
     private static readonly string[] Headings = ["网络概览", "批量 Ping", "路径追踪", "本机端口", "综合诊断", "设置"];
 
     public MainWindow()
@@ -34,6 +34,7 @@ public sealed partial class MainWindow : Window
         _ping = new PingTopEngine(_inventory, _settings.StorageDirectory);
         _trace = new MtrEngine(_inventory);
         InitializeComponent();
+        InitializeNavigation();
         _themeSettings = ThemeSettings.CreateForWindowId(AppWindow.Id);
         Title = DesktopTray.Title;
         var icon = Path.Combine(AppContext.BaseDirectory, "Workbench.ico");
@@ -62,13 +63,11 @@ public sealed partial class MainWindow : Window
         for (int i=0;i<5;i++)
         {
             int page = i;
-            Bind((VirtualKey)((int)VirtualKey.Number1 + page), VirtualKeyModifiers.Control,
-                () => Nav.SelectedItem = Nav.MenuItems[page]);
+            Bind((VirtualKey)((int)VirtualKey.Number1 + page), VirtualKeyModifiers.Control, () => SelectPage(page));
         }
         Bind(VirtualKey.Q, VirtualKeyModifiers.Control, () => DispatcherQueue.TryEnqueue(Close));
         Bind(VirtualKey.I, VirtualKeyModifiers.Control | VirtualKeyModifiers.Shift, OpenQuick);
         Bind(VirtualKey.F5, VirtualKeyModifiers.None, () => Refresh(this, new RoutedEventArgs()));
-        Nav.DisplayModeChanged += (_, _) => SetFooter();
         _themeSettings.Changed += OnSystemThemeChanged;
         _pulse.Tick += (_, _) =>
         {
@@ -100,28 +99,26 @@ public sealed partial class MainWindow : Window
         Root.KeyboardAccelerators.Add(shortcut);
     }
 
-    private void SetFooter() => Footer.Visibility = Nav.DisplayMode == NavigationViewDisplayMode.Expanded
-        ? Visibility.Visible : Visibility.Collapsed;
-
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         if (_ready) return;
         var theme = _settings.Read(d => d.Theme);
         ThemeBox.SelectedIndex = (int)theme;
         ApplyTheme(theme);
+        SetSidebarOpen(_settings.Read(settings => settings.WinUiSidebarExpanded));
         _ready = true;
-        Nav.SelectedItem = Nav.MenuItems[0];
-        SetFooter();
+        SelectPage(0);
         _pulse.Start();
         await ReadAdaptersAsync();
+        if (_settings.LoadError is { } error) Notify(error, true);
     }
 
-    private void Navigate(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    private void SelectPage(int page)
     {
-        if (!_ready) return;
-        if (args.IsSettingsSelected) _page = 5;
-        else if (args.SelectedItem is NavigationViewItem item && int.TryParse(item.Tag?.ToString(), out int tab)) _page=tab;
-        else return;
+        if (!_ready || page == _page) return;
+        _page = page;
+        MainNavigation.SelectedIndex = page == 5 ? -1 : page;
+        SettingsNavigation.SelectedIndex = page == 5 ? 0 : -1;
         var pages = new FrameworkElement[] { Overview, PingPage, TracePage, PortsPage, DiagnosticPage, SettingsPage };
         for (int i=0;i<pages.Length;i++) pages[i].Visibility = i == _page ? Visibility.Visible : Visibility.Collapsed;
         Message.IsOpen = false;

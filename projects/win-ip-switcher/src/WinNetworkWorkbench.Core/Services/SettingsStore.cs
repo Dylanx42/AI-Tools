@@ -15,6 +15,7 @@ public sealed class PersistedSettings
     public Dictionary<string, List<string>> RecentPresets { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> InterfaceAliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public WorkbenchTheme Theme { get; set; } = WorkbenchTheme.System;
+    public bool WinUiSidebarExpanded { get; set; } = true;
     public WorkbenchIconKind Icon { get; set; } = WorkbenchIconKind.Original;
     public GlobalShortcutChoice GlobalShortcut { get; set; } = GlobalShortcutChoice.CtrlAltI;
 }
@@ -23,6 +24,13 @@ public sealed class SettingsStore
 {
     private readonly object _sync = new();
     private readonly string _settingsPath;
+
+    public string? LoadError { get; private set; }
+
+    private void EnsureWritable()
+    {
+        if (LoadError != null) throw new InvalidOperationException(LoadError);
+    }
 
     public string StorageDirectory { get; }
     public PersistedSettings Data { get; private set; }
@@ -50,9 +58,10 @@ public sealed class SettingsStore
     {
         try
         {
-            if (!File.Exists(_settingsPath)) return new PersistedSettings();
             var json = File.ReadAllText(_settingsPath);
-            var loaded = JsonSerializer.Deserialize<PersistedSettings>(json, JsonOptions) ?? new PersistedSettings();
+            var loaded = JsonSerializer.Deserialize<PersistedSettings>(json, JsonOptions) ?? throw new JsonException();
+            if (loaded.SavedIPv4Presets is null || loaded.SavedIPv4Presets.Any(p => p is null))
+                throw new JsonException();
             // Ensure case-insensitive dictionaries after deserialization
             loaded.PreviousIPv4Configurations = new Dictionary<string, IPv4Configuration>(
                 loaded.PreviousIPv4Configurations, StringComparer.OrdinalIgnoreCase);
@@ -66,8 +75,10 @@ public sealed class SettingsStore
             }
             return loaded;
         }
-        catch
+        catch (FileNotFoundException) { return new PersistedSettings(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
+            LoadError = "设置读取失败，已禁止保存。请检查 settings.json 后重启应用。";
             return new PersistedSettings();
         }
     }
@@ -76,6 +87,7 @@ public sealed class SettingsStore
     {
         lock (_sync)
         {
+            EnsureWritable();
             mutator(Data);
             SaveLocked();
         }
@@ -131,6 +143,7 @@ public sealed class SettingsStore
         IPv4Preset saved = null!;
         lock (_sync)
         {
+            EnsureWritable();
             var existingIdx = Data.SavedIPv4Presets.FindIndex(p =>
                 string.Equals(p.ServiceId, serviceId, StringComparison.OrdinalIgnoreCase) &&
                 string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
@@ -188,6 +201,7 @@ public sealed class SettingsStore
 
         lock (_sync)
         {
+            EnsureWritable();
             int idx = Data.SavedIPv4Presets.FindIndex(p => string.Equals(p.Id, presetId, StringComparison.OrdinalIgnoreCase));
             if (idx < 0)
                 throw new InvalidOperationException("未找到指定的预设。");
@@ -213,6 +227,7 @@ public sealed class SettingsStore
     {
         lock (_sync)
         {
+            EnsureWritable();
             Data.SavedIPv4Presets.RemoveAll(p => string.Equals(p.Id, presetId, StringComparison.OrdinalIgnoreCase));
             foreach (var list in Data.RecentPresets.Values)
             {
@@ -241,6 +256,7 @@ public sealed class SettingsStore
     {
         lock (_sync)
         {
+            EnsureWritable();
             var pending = Data.PendingRecovery;
             if (pending is null) return;
             var match = catalog.FirstOrDefault(s =>

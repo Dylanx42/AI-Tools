@@ -29,13 +29,17 @@
 
 原生 WinUI 3 版本位于 `src/WinNetworkWorkbench.WinUI`，使用 .NET 10 和 Windows App SDK。它与 WinForms 版共享网络核心，可查看网卡和默认出口，管理本地预设，运行批量 Ping、路径追踪和本机诊断，以及查看本机端口。网络配置只读。标题栏与内容区支持浅色、深色和跟随系统。
 
+「本机端口」仅列出本机 TCP 监听和 UDP 绑定端点。「综合诊断」仅执行本机自检。预览版不提供远端端口检测、目标联合诊断或网卡写入。下文的默认 build.ps1 构建具有网卡写入能力的 WinForms 版，请单独分发。
+
+批量 Ping 每页 25 项，趋势图展示当前页首个有采样的目标，导出覆盖当前筛选的全部页面。部分导入失败时保留原输入，修正后可重新导入，重复目标会跳过。
+
 使用 .NET 10 SDK 在项目目录构建 Windows x64 自包含版本。首次还原依赖需要访问 NuGet。
 
 ```powershell
-dotnet publish .\src\WinNetworkWorkbench.WinUI\WinNetworkWorkbench.WinUI.csproj -c Release -o .\dist\WinNetworkWorkbench.WinUI
+pwsh -File .\build-winui.ps1
 ```
 
-双击输出目录中的 `WinNetworkWorkbench.WinUI.exe`。移动程序时请保留整个输出目录。预设和主题保存在 `%LOCALAPPDATA%\WinIPSwitcher.WinUI`。
+双击 `dist\WinUI-只读预览-win-x64\WinNetworkWorkbench.WinUI.exe`。只需分发这个单文件，首次启动会自动解压运行库。预设和主题保存在 `%LOCALAPPDATA%\WinIPSwitcher.WinUI`。
 
 窗口示例与详细操作见 [WinUI 3 文档提案 #61](https://github.com/Dylanx42/AI-Tools/pull/61)。
 

@@ -12,17 +12,19 @@ public sealed partial class MainWindow
 {
     private volatile bool _pingDirty = true;
 
-    private void AddTargets(object sender, RoutedEventArgs e) => AddPingText(Targets.Text);
-    private void AddLoopback(object sender, RoutedEventArgs e) => AddPingText("127.0.0.1");
+    private void AddTargets(object sender, RoutedEventArgs e) => AddPingText(false);
+    private void AddLoopback(object sender, RoutedEventArgs e) => AddPingText(true);
 
-    private void AddPingText(string text)
+    private void AddPingText(bool loopback)
     {
-        var (added, duplicates, rejected) = _ping.AddTargetsFromText(text);
-        if (added > 0) Targets.Text = "";
+        var draft = Targets.Text;
+        var (added, duplicates, rejected) = _ping.AddTargetsFromText(loopback ? "127.0.0.1" : draft);
+        Targets.Text = PingPreview.DraftAfterImport(draft, loopback, rejected);
         PaintPing();
-        var reason = _ping.GetSnapshot().LastRejectedInputs.FirstOrDefault()?.Reason;
+        var reason = string.Join("；", _ping.GetSnapshot().LastRejectedInputs.Take(3)
+            .Select(r => $"{r.Input}：{r.Reason}"));
         Notify($"添加 {added} 项，重复 {duplicates} 项，拒绝 {rejected} 项。" +
-            (reason is null ? "" : " " + reason), rejected > 0);
+            (rejected == 0 ? "" : " 已保留输入。" + reason), rejected > 0);
     }
 
     private void StartPause(object sender, RoutedEventArgs e)
@@ -41,13 +43,22 @@ public sealed partial class MainWindow
     private void ResetPing(object sender, RoutedEventArgs e) { _ping.ClearAllTargets(); PaintPing(); }
     private void MarkPing(object sender, RoutedEventArgs e) { _ping.MarkBaseline(); PaintPing(); }
     private void UnmarkPing(object sender, RoutedEventArgs e) { _ping.ClearBaseline(); PaintPing(); }
-    private void FilterChanged(object sender, SelectionChangedEventArgs e) { if (_ready) PaintPing(); }
+    private void FilterChanged(object sender, SelectionChangedEventArgs e) { if (_ready) { _pingPage = 0; PaintPing(); } }
     private void ResizePlot(object sender, SizeChangedEventArgs e) { if (_ready) PaintPlot(_ping.GetSnapshot()); }
 
     private IEnumerable<PingHostItem> FilterTargets(PingTopSnapshot snapshot)
     {
         var filter = (PingResultFilter)Math.Max(0, Filter.SelectedIndex);
         return snapshot.Items.Where(item => PingHandoverBuilder.MatchesFilter(item, filter, snapshot.BaselineDate.HasValue));
+    }
+
+    private int _pingPage;
+    private readonly List<TextBlock[]> _pingRows = [];
+
+    private void ChangePingPage(object sender, RoutedEventArgs e)
+    {
+        _pingPage += sender is Button button && button == NextPing ? 1 : -1;
+        PaintPing();
     }
 
     private void PaintPing()
@@ -65,16 +76,30 @@ public sealed partial class MainWindow
         RunPing.IsEnabled = ClearPing.IsEnabled = ExportPing.IsEnabled = snapshot.TotalCount > 0;
         EndPing.IsEnabled = snapshot.Monitoring;
         var filtered = FilterTargets(snapshot).ToArray();
-        PingStatus.Text = (snapshot.StatusMessage ?? "添加目标后开始监控。") +
-            (filtered.Length > 100 ? $" 列表显示前 100 项，导出包含全部 {filtered.Length} 项。" : "");
-        PingTable.Children.Clear();
-        foreach (var item in filtered.Take(100))
+        ExportPing.IsEnabled = filtered.Length > 0;
+        PingStatus.Text = snapshot.StatusMessage ?? "添加目标后开始监控。";
+        var (page, pages, rows) = PingPreview.GetPage(filtered, _pingPage);
+        _pingPage = page;
+        PingPageInfo.Text = $"{page + 1} / {pages} 页 · 共 {filtered.Length} 项";
+        PrevPing.IsEnabled = page > 0;
+        NextPing.IsEnabled = page + 1 < pages;
+        while (_pingRows.Count < rows.Length)
         {
+            TextBlock[] cells = [Label("", 14, true), Label(""), Label(""), Label("")];
+            _pingRows.Add(cells);
+            PingTable.Children.Add(Card(Columns((cells[0], 2), (cells[1], 1), (cells[2], 0), (cells[3], 0))));
+        }
+        for (int i = 0; i < _pingRows.Count; i++)
+        {
+            PingTable.Children[i].Visibility = i < rows.Length ? Visibility.Visible : Visibility.Collapsed;
+            if (i >= rows.Length) continue;
+            var cells = _pingRows[i];
+            var item = rows[i];
             var stats = item.Stats;
-            PingTable.Children.Add(Card(Columns((Label(item.TargetInput, 14, true), 2),
-                (Label(item.State.DisplayLabel()), 1),
-                (Label($"{stats.Received} / {stats.Sent}"), 0),
-                (Label(stats.LastMs is { } ms ? $"{ms:F2} ms" : "—"), 0))));
+            cells[0].Text = item.TargetInput;
+            cells[1].Text = item.State.DisplayLabel();
+            cells[2].Text = $"{stats.Received} / {stats.Sent}";
+            cells[3].Text = stats.LastMs is { } ms ? $"{ms:F2} ms" : "—";
         }
         PaintPlot(snapshot);
     }
@@ -82,7 +107,7 @@ public sealed partial class MainWindow
     private void PaintPlot(PingTopSnapshot snapshot)
     {
         Plot.Children.Clear();
-        var item = snapshot.Items.FirstOrDefault(host => host.Stats.Samples.Count > 0);
+        var item = PingPreview.GetPage(FilterTargets(snapshot).ToArray(), _pingPage).Rows.FirstOrDefault(host => host.Stats.Samples.Count > 0);
         var samples = item?.Stats.Samples.TakeLast(60).ToArray() ?? [];
         PlotLabel.Text = item is null ? "延迟趋势 · 暂无采样" : $"延迟趋势 · {item.TargetInput}";
         if (samples.Length == 0 || Plot.ActualWidth <= 1) return;

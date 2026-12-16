@@ -246,6 +246,8 @@ public sealed class MtrEngine : IDisposable
         lock (_sync)
         {
             _hops.Clear();
+            _effectiveDevice = _estimatedDevice = null;
+            _targetInput = "";
             _resolvedIP = null;
             _currentRound = 0;
             _diagnosis = null;
@@ -260,6 +262,7 @@ public sealed class MtrEngine : IDisposable
 
     public void Start(string targetRaw, int? roundLimit)
     {
+        Clear();
         var (norm, err) = TargetValidator.ValidateHostOrIP(targetRaw);
         if (norm is null)
         {
@@ -281,8 +284,7 @@ public sealed class MtrEngine : IDisposable
             return;
         }
 
-        Stop();
-        CancellationTokenSource cts;
+        CancellationToken token;
         lock (_sync)
         {
             _running = true;
@@ -295,12 +297,12 @@ public sealed class MtrEngine : IDisposable
             _errorMessage = null;
             _independentEndpointFallback = false;
             _phase = "正在解析目标…";
-            cts = new CancellationTokenSource();
-            _runCts = cts;
+            _runCts = new CancellationTokenSource();
+            token = _runCts.Token;
             NotifyLocked();
         }
 
-        _ = Task.Run(() => RunTwoPhaseTraceAsync(norm, roundLimit, cts.Token));
+        _ = Task.Run(() => RunTwoPhaseTraceAsync(norm, roundLimit, token));
     }
 
     public void Stop()
@@ -446,6 +448,7 @@ public sealed class MtrEngine : IDisposable
             {
                 lock (_sync)
                 {
+                    if (_runCts?.Token != ct) return;
                     _errorMessage = err ?? "无法解析目标 IPv4 地址。";
                     _running = false;
                     _phase = "解析失败";
@@ -459,6 +462,7 @@ public sealed class MtrEngine : IDisposable
             string? estDevice;
             lock (_sync)
             {
+                if (_runCts?.Token != ct) return;
                 _resolvedIP = ip;
                 iface = _selectedInterface;
                 sourceIp = WindowsAdapterInventory.ResolveSourceIPForInterface(_inventory, iface);
@@ -473,6 +477,7 @@ public sealed class MtrEngine : IDisposable
             {
                 lock (_sync)
                 {
+                    if (_runCts?.Token != ct) return;
                     _errorMessage = $"所选出接口「{iface}」当前无可用运行 IPv4，请重新选择接口或切换系统自动选路。";
                     _running = false;
                     _phase = "接口不可用";
@@ -485,6 +490,7 @@ public sealed class MtrEngine : IDisposable
             {
                 lock (_sync)
                 {
+                    if (_runCts?.Token != ct) return;
                     var mh = new MutableHop
                     {
                         Hop = hopRow.Hop,
@@ -506,6 +512,7 @@ public sealed class MtrEngine : IDisposable
             {
                 lock (_sync)
                 {
+                    if (_runCts?.Token != ct) return;
                     _independentEndpointFallback = true;
                     _hops.Add(new MutableHop
                     {
@@ -521,6 +528,7 @@ public sealed class MtrEngine : IDisposable
 
             lock (_sync)
             {
+                if (_runCts?.Token != ct) return;
                 _phase = "阶段 2/2：并发逐跳采样中…";
                 NotifyLocked();
             }
@@ -533,6 +541,7 @@ public sealed class MtrEngine : IDisposable
                 List<(int Hop, string Addr, bool IsTarget)> targets;
                 lock (_sync)
                 {
+                    if (_runCts?.Token != ct) return;
                     _currentRound = round;
                     targets = _hops
                         .Where(h => !string.IsNullOrEmpty(h.Address))
@@ -553,6 +562,7 @@ public sealed class MtrEngine : IDisposable
                 var nowUtc = DateTimeOffset.UtcNow;
                 lock (_sync)
                 {
+                    if (_runCts?.Token != ct) return;
                     foreach (var rr in roundResults)
                     {
                         var mh = _hops.FirstOrDefault(h => h.Hop == rr.Hop);
@@ -570,6 +580,7 @@ public sealed class MtrEngine : IDisposable
 
             lock (_sync)
             {
+                if (_runCts?.Token != ct) return;
                 _running = false;
                 _phase = "已完成";
                 _diagnosis = MtrDiagnostics.Analyze(BuildHopRowsLocked(), _independentEndpointFallback);
@@ -580,6 +591,7 @@ public sealed class MtrEngine : IDisposable
         {
             lock (_sync)
             {
+                if (_runCts?.Token != ct) return;
                 _running = false;
                 _phase = "已停止";
                 if (_hops.Count > 0)
@@ -591,6 +603,7 @@ public sealed class MtrEngine : IDisposable
         {
             lock (_sync)
             {
+                if (_runCts?.Token != ct) return;
                 _running = false;
                 _phase = "执行失败";
                 _errorMessage = ex.Message;

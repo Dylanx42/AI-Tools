@@ -39,3 +39,7 @@ jobs:
           foreach ($file in @("WinNetworkWorkbench.WinUI.exe", "WinNetworkWorkbench.WinUI.pri", "Microsoft.UI.Xaml.dll")) {
             if (!(Test-Path -LiteralPath (Join-Path $out $file) -PathType Leaf)) { throw "Missing $file" }
           }
+      - name: 构建单文件只读预览
+        run: ./build-winui.ps1
+      - name: 验证单文件主窗口启动和退出
+        run: ./tests/smoke-winui.ps1

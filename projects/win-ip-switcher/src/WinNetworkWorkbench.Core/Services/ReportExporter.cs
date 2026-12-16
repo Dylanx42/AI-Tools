@@ -89,7 +89,8 @@ public static class ReportExporter
 
     public static DiagnosticReportPayload BuildMtrPayload(MtrStateSnapshot snap, LocalNetworkContext context)
     {
-        var headers = new List<string> { "跳数", "地址", "主机名", "地址类型", "丢包率", "发送", "发现 ms", "最近 ms", "平均 ms", "最小 ms", "最大 ms", "抖动 ms" };
+        var generated = DateTimeOffset.Now;
+        var headers = new List<string> { "追踪目标", "导出时间", "跳数", "地址", "主机名", "地址类型", "丢包率", "发送", "发现 ms", "最近 ms", "平均 ms", "最小 ms", "最大 ms", "抖动 ms" };
         var rows = new List<DiagnosticReportRow>(snap.Hops.Count);
         int attributedSent = 0;
 
@@ -98,6 +99,8 @@ public static class ReportExporter
             if (h.LossPercent is not null) attributedSent += h.Sent;
             rows.Add(new DiagnosticReportRow(new Dictionary<string, string>
             {
+                ["追踪目标"] = snap.TargetInput,
+                ["导出时间"] = generated.ToString("O"),
                 ["跳数"] = h.IsTarget ? $"{h.Hop} (目标)" : h.Hop.ToString(),
                 ["地址"] = h.Address ?? "*",
                 ["主机名"] = h.Hostname ?? "—",
@@ -122,7 +125,7 @@ public static class ReportExporter
                             $"链路 {string.Join(" → ", snap.ClashEvidence.Chains)}");
 
         return new DiagnosticReportPayload(
-            GeneratedAt: DateTimeOffset.Now,
+            GeneratedAt: generated,
             Module: "路径追踪 (MTR)",
             LocalContextSummary: context.DiagnosticRouteScope(snap.SelectedInterface),
             SampleCount: attributedSent,

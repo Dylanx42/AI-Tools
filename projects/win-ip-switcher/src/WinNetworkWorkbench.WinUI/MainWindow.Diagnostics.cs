@@ -24,9 +24,9 @@ public sealed partial class MainWindow
         _traceDirty = false;
         var snap = _trace.GetSnapshot();
         RunTrace.Content = snap.Running ? "停止追踪" : "开始追踪";
-        ExportTrace.IsEnabled = snap.Hops.Count > 0;
+        ExportTrace.IsEnabled = snap.ErrorMessage is null && snap.Hops.Count > 0;
         TraceHeading.Text = snap.Running ? $"追踪中 · 第 {snap.CurrentRound} 轮" :
-            snap.Hops.Count > 0 ? "追踪结果" : "等待开始";
+            snap.Hops.Count > 0 ? $"追踪结果 · {snap.TargetInput}" : "等待开始";
         TraceDetail.Text = snap.ErrorMessage ?? snap.Diagnosis?.Summary ??
             (snap.ResolvedIP is { } ip ? $"目标 {ip}" : "使用系统当前出口，采样 5 轮。");
         HopTable.Children.Clear();
@@ -42,7 +42,7 @@ public sealed partial class MainWindow
         try
         {
             var snap = _trace.GetSnapshot();
-            if (snap.Hops.Count == 0) return;
+            if (snap.ErrorMessage != null || snap.Hops.Count == 0) return;
             var report = ReportExporter.BuildMtrPayload(snap, await Task.Run(() => _inventory.CaptureContext()));
             await SaveFileAsync("路径追踪", "csv", ReportExporter.ToCsv(report));
         }

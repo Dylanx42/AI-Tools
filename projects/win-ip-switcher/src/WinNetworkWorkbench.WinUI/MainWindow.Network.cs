@@ -11,9 +11,14 @@ public sealed partial class MainWindow
     private IReadOnlyList<AdapterService> _adapters = [];
     private DefaultExit _exit = DefaultExit.Absent();
 
-    private async Task ReadAdaptersAsync()
+    private Task? _refresh;
+
+    private Task ReadAdaptersAsync() =>
+        _refresh is { IsCompleted: false } ? _refresh : _refresh = RefreshAdaptersAsync();
+
+    private async Task RefreshAdaptersAsync()
     {
-        if (_reading) return;
+        CopyAddressButton.IsEnabled = false;
         _reading = true;
         RefreshButton.IsEnabled = false;
         try
@@ -36,7 +41,12 @@ public sealed partial class MainWindow
         }
         catch (Exception ex)
         {
-            ExitTitle.Text = "无法读取网络";
+            _adapters = [];
+            _exit = DefaultExit.Absent();
+            Interfaces.ItemsSource = null;
+            Interfaces.SelectedItem = null;
+            DrawNetwork();
+            ExitTitle.Text = "未刷新 · 无法读取网络";
             ExitSummary.Text = "请点击刷新重试。";
             Notify(ex.Message, true);
         }
@@ -86,7 +96,7 @@ public sealed partial class MainWindow
 
     private void CopyAddress(object sender, RoutedEventArgs e)
     {
-        if (Selected?.RunningIPv4 is {} v4) Copy(v4.Address);
+        if (Selected is { RunningIPv4: { } v4 } nic) _ = CopyCurrentAsync(nic.Id, v4.Address);
     }
 
     private async void CreatePreset(object sender, RoutedEventArgs e)
@@ -159,24 +169,37 @@ public sealed partial class MainWindow
     }
 
     private void ShowQuick(object sender, RoutedEventArgs e) => OpenQuick();
-    private void OpenQuick()
+    private async Task CopyCurrentAsync(string id, string address)
+    {
+        await ReadAdaptersAsync();
+        if (_closing) return;
+        if (_adapters.Any(n => n.Id == id && n.RunningIPv4?.Address == address))
+            Copy(address);
+        else Notify("接口地址已变化或未刷新，未复制。请重新查看。", true);
+    }
+
+    private async void OpenQuick()
     {
         if (_quick.IsOpen) { _quick.Hide(); return; }
         var layout = new StackPanel { Width=295, Spacing=12, RequestedTheme=Root.RequestedTheme };
         layout.Children.Add(Label("网络速览",19,true));
-        layout.Children.Add(Label(_exit.DisplayLabel,14,true));
+        var status = Label("正在刷新…",14,true);
+        layout.Children.Add(status);
+        _quick.Content = layout;
+        _quick.ShowAt(QuickButton);
+        await ReadAdaptersAsync();
+        if (_closing || !_quick.IsOpen || _quick.Content != layout) return;
+        status.Text = _adapters.Count == 0 ? "未刷新或无可用接口" : _exit.DisplayLabel;
         foreach (var nic in _adapters)
         {
             var text = nic.RunningIPv4?.Address;
             var copy = new Button { Content = text ?? "未连接", IsEnabled=text != null };
-            copy.Click += (_,_) => { _quick.Hide(); if (text!=null) Copy(text); };
+            copy.Click += async (_,_) => { _quick.Hide(); if (text!=null) await CopyCurrentAsync(nic.Id, text); };
             layout.Children.Add(Columns((Label(nic.DisplayName),1),(copy,0)));
         }
         var s=_ping.GetSnapshot();
         var go=new Button { Content=$"批量 Ping    {s.OnlineCount} / {s.TotalCount} 在线", HorizontalAlignment=HorizontalAlignment.Stretch };
-        go.Click += (_,_) => { _quick.Hide(); Nav.SelectedItem = Nav.MenuItems[1]; };
+        go.Click += (_,_) => { _quick.Hide(); SelectPage(1); };
         layout.Children.Add(go);
-        _quick.Content=layout;
-        _quick.ShowAt(QuickButton);
     }
 }
