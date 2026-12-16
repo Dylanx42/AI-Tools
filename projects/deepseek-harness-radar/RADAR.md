@@ -2,7 +2,7 @@
 
 > **用途**：长期跟踪 DeepSeek Harness 官方与插件生态；本文件只维护“当前状态”，每日历史看 `history/YYYY-MM.md`。  
 > **当前策略**：只观察 / 比较 / 记录，不安装、下载或运行第三方插件。  
-> **最后整理**：2026-12-15  
+> **最后整理**：2026-12-16  
 > **迁移到 AI-Tools**：2026-08-29
 >
 > **审计范围**：12-13 恢复同步并更新已复核的官方主线；10-08 至 11 月末历史仍有缺口。未更新的社区项目行保留 9 月历史快照（等级与成熟度不代表当前版本已验证），须逐项重审。见 [12 月历史](history/2026-12.md)。
@@ -33,12 +33,14 @@
 | Conductor / Agent orchestration | 多 Agent 编排、依赖与协调；官方 Agent control surface 越来越完整，但等待/恢复与 persistence/surface 互操作仍是关键缺口 | 实验性 | 0.1.6 Alpha 官方 Agent Team profile 在 ACP + JSONL create 阶段出现 integration failure | 状态管理、等待/唤醒、故障恢复、成本可观察性、V3 cold resume、跨 surface persistence |
 | iterate-plugin / 自治闭环 | plan → review → fix → verify → loop | 实验性 / 可尝鲜 | 已形成 dry-run/meta-review/自动停止思路 | 自动停止、错误累积、长期任务表现 |
 
+| 计划任务 / 自治授权边界 | P0；计划任务创建、编辑及跨会话所有权存在待核安全报告 | 未独立验证 | 12-16 #15796 / #15797 同一作者源码归因，仅索引摘要，影响版本待确认 | 运行时授权、最小权限继承、目标所有权、拒绝与审计、官方处置 |
+
 ## 👀 P1｜官方 DSH / Provider / Session
 
 | 项目 / 方向 | 当前判断 | 成熟度 | 最近实质变化 | 下一观察点 |
 |---|---|---|---|---|
-| 官方 DSH | **主观察 RC：0.3.0-rc.2；直接对照 rc.1，上一代对照 0.2.2-rc.5。生产基线待评定。** | RC / 未独立回归 | 12-14 rc.2 修复旧 agents Profile 启动失败，新增 Computer Use 配置与签名辅助程序 | Agent/Session API 迁移、恢复、第三方 exact-pairing、Desktop/Remote、连接器授权 |
-| Session V4 / migration & compaction / scalability | P0；列表范围、客户端投影及实验性搜索冷索引资源隔离待验证 | RC / 完整性及规模待验证 | 12-15 #15693 rc.2 macOS 单报告：186 日志、约 2.24 GiB 解压，搜索超时后重试并 OOM；#15582 投影 false negative | strict cold reopen、compaction、分页、membership、索引峰值内存、取消传播与重试去重 |
+| 官方 DSH | **主观察 RC：0.3.0-rc.3；直接对照 rc.2，生产基线待评定。** | RC / 未独立回归 | 12-16 rc.3 默认启用 CUA，修复 Chat 工具隔离及部分 CUA 输入/截图问题 | 默认能力清单、授权、取消清理、Agent/Session 恢复、第三方 exact-pairing |
+| Session V4 / migration & compaction / scalability | P0；列表范围、冷索引资源隔离与长流式文本客户端活性待验证 | RC / 完整性及规模待验证 | 12-16 #15809 rc.2 长推理切换 UI 卡死单报告；12-15 #15693 冷索引 OOM；#15582 投影 false negative | strict cold reopen、compaction、分页、索引内存、取消传播、增量渲染与切换延迟 |
 | 官方 DeepSeek Provider | Provider/模型探测继续成熟；此前 `llm-pi-ai` 无效配置导致整个模型设置入口消失的问题已在 0.1.5 RC release notes 明确修复 | RC | `0.1.5-rc.1` 新增 DeepSeek-V41-Flash 默认模型、任意历史 system prompt update；修复失效 pi-ai 配置吞掉模型设置入口，并加强 Base URL 校验 | reasoning token accounting、Gateway dialect、模型 capability negotiation、默认模型切换影响 |
 | Codex / ChatGPT Provider | 官方/社区委派路线继续演进；OAR 新版原生 Antigravity 支持为社区候选，不是官方已发布能力 | 社区自测 / 独立回归待验 | 12-15 #15673 rc.2 OAR 0.154.0 补丁，作者报告 Codex 与 Antigravity 三路线通过；12-14 master #10399 pi-ai 1.10.0 | 上游合并、真实账户、权限、one-shot settlement、元数据、跨版本回归 |
 | 多模型 Router | 按任务复杂度切模型 / Provider；reasoning token accounting 已成为长期会话路由的新约束 | 早期实验 | 0.1.6 Alpha compaction 报告显示 reasoning model 不能只按总 maxTokens 估算 summarizer 可用输出 | fallback、成本/质量数据、reasoning/output budget、能力探测自动路由 |
@@ -72,7 +74,7 @@
 | DSH-better-sidebar | 官方 0.1.5 Sidebar 已进入 RC，社区侧栏插件与官方能力重叠显著上升 | 可日常尝鲜 / 差异化承压 | RC1 Sidebar 支持多标签、分栏、全屏与多格式文件预览/交付 | 第三方页面、Session branching、多 Workspace、终端 park；Host RPC seam |
 | dsh-TUI | 正从终端客户端向可承载第三方插件的前端 Runtime 演进 | 可日常尝鲜 | 公开 API/test-utils、toast、permission preset、runtime theme plugin | 0.1.5-rc.2 / 0.1.6-alpha.1、Session V3、Agent/Inbox、长期多 Agent |
 | dsh-web-ui | Remote/Git/SSH/Doctor/Task UI 综合增强 | 可尝鲜 | 官方 Sidebar/文件交付进入 RC，重叠进一步增加 | 0.1.6、复杂度、安全、官方能力重叠后的不可替代功能 |
-| Desktop wrappers | 官方 Desktop 已是 Runtime/Distribution 主线；社区壳须证明不可替代能力 | 官方 RC / 第三方未审 | 0.3.0-alpha.1 官方声明支持 Linux x64 AppImage 打包及应用内更新；RC 继承产品方向待验证 | packaged capability parity、native ABI、Sandbox、升级恢复、第三方差异化 |
+| Desktop wrappers | 官方 Desktop 为 Runtime/Distribution 主线；CUA 默认启用扩大能力面，默认启用不等于授权 | 官方 RC / 第三方未审 | 12-16 rc.3 CUA 默认启用、取消输入清理与截图修复；#15775 自身窗口捕获崩溃未确认修复 | 默认能力清单、权限、native ABI、取消清理、升级恢复、第三方差异化 |
 | dsh-mobile | 移动端安全入口 | Alpha | HTTPS、配对、证书 pinning、LAN discovery | 0.1.6、安全审计 |
 
 ## 🧪 Candidate
@@ -114,13 +116,15 @@
 | 2026-12-11 | [0.3.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-alpha.1) | ctx.agents / SessionData 重构、配置热载修复、MCP 导入 |
 | **2026-12-12** | **[0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)** | **主观察 RC；官方连接器、MCP lazy、Remote 鉴权、Git 插件源、实验性续跑/任务树；非生产认证** |
 
-| **2026-12-14** | **[0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)** | **主观察 RC；旧 agents Profile 启动修复、Computer Use 配置与辅助程序签名；未独立回归** |
+| **2026-12-14** | **[0.3.0-rc.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2)** | **上一观察 RC；旧 agents Profile 启动修复、Computer Use 配置与辅助程序签名；未独立回归** |
+
+| **2026-12-16** | **[0.3.0-rc.3](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3)** | **主观察 RC；CUA 默认启用、Chat 工具隔离与部分输入/截图修复；未独立回归** |
 
 ## 当前长期主线
 
 1. **动态能力暴露**：Anchoring、Tool Schema、MCP Lazy、Context/Persona Router、dynamic system prompt / KV-cache-preserving capability；sandbox escalation 字段是否按 Session capability 动态投影。
 2. **多 Agent 治理**：Agent Teams、Subagent durable relation、Agent ownership / Inbox、跨 surface/persistence create→prompt→persist→cold resume、nested waiting/continuation、Steer、usage/成本。
-3. **版本兼容基线**：主观察 RC **0.3.0-rc.2**，上一代对照 **0.2.2-rc.5**；生产基线待评定。重点验证 ctx.agents、SessionData、插件来源与授权、MCP lazy、cold resume 与第三方 exact-pairing。
+3. **版本兼容基线**：主观察 RC **0.3.0-rc.3**，上一代对照 **0.2.2-rc.5**；生产基线待评定。重点验证 ctx.agents、SessionData、插件来源与授权、MCP lazy、cold resume 与第三方 exact-pairing。
 4. **Runtime / Security**：Session migration/lock/compaction/writer correctness、reasoning-token budget、MCP fault isolation、sandbox schema projection、proxy/web-fetch SSRF、storage migration path safety。
 5. **插件生命周期**：Market、Doctor、upgrade skill、rollback、diagnostics、供应链与 Profile/Distribution；新增 package physical identity / bundle manifest 检查。
 6. **前端 Runtime 平台化**：官方 Sidebar 与 TUI/Web/Desktop/Browser/Computer-use 的第三方 Runtime、native packaging 与 Session 生命周期逐渐重叠。
@@ -132,7 +136,7 @@
 3. dsh-mcp-lazy + MCP Runtime fault isolation
 4. 官方 Agent Teams vs dsh-agent-teams / Agent ownership / Inbox / cross-surface persistence
 5. dsh-context 与 SessionData / Agent API compatibility
-6. **0.3.0-rc.2 Session migration/writer/compaction/scalability + Agent API/恢复 correctness（rc.1 回归对照）**
+6. **0.3.0-rc.3 Session migration/writer/compaction/scalability + Agent API/恢复 correctness（rc.2 回归对照）**
 7. dsh-market + Doctor / Compatibility / dsh-plugin-upgrade
 8. Web fetch / Proxy / Storage security boundary
 9. Codex / ChatGPT Provider exact-pairing 与真实请求恢复
