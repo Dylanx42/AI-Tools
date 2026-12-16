@@ -25,6 +25,20 @@
 - **持久化目录**：配置、预设、历史与路由账本保存在 `%LocalAppData%\WinIPSwitcher\`。
 - **子进程防孤儿**：通过 Windows **Job Object**（`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`）与无 Shell `ArgumentList` 调用，确保异常退出或取消时子进程彻底回收。
 
+## WinUI 3 预览
+
+原生 WinUI 3 版本位于 `src/WinNetworkWorkbench.WinUI`，使用 .NET 10 和 Windows App SDK。它与 WinForms 版共享网络核心，可查看网卡和默认出口，管理本地预设，运行批量 Ping、路径追踪和本机诊断，以及查看本机端口。网络配置只读。标题栏与内容区支持浅色、深色和跟随系统。
+
+使用 .NET 10 SDK 在项目目录构建 Windows x64 自包含版本。首次还原依赖需要访问 NuGet。
+
+```powershell
+dotnet publish .\src\WinNetworkWorkbench.WinUI\WinNetworkWorkbench.WinUI.csproj -c Release -o .\dist\WinNetworkWorkbench.WinUI
+```
+
+双击输出目录中的 `WinNetworkWorkbench.WinUI.exe`。移动程序时请保留整个输出目录。预设和主题保存在 `%LOCALAPPDATA%\WinIPSwitcher.WinUI`。
+
+窗口示例与详细操作见 [WinUI 3 文档提案 #61](https://github.com/Dylanx42/AI-Tools/pull/61)。
+
 ## 运行、测试与打包
 
 需要 Windows 10/11、Edge WebView2 Runtime（Win11 自带）与 .NET 8 SDK：

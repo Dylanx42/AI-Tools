@@ -1,0 +1,41 @@
+name: win-ip-switcher-winui
+
+on:
+  push:
+    paths:
+      - "projects/win-ip-switcher/**"
+      - ".github/workflows/win-ip-switcher-winui.yml"
+  pull_request:
+    paths:
+      - "projects/win-ip-switcher/**"
+      - ".github/workflows/win-ip-switcher-winui.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  winui:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: projects/win-ip-switcher
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Test shared core
+        run: dotnet test ./tests/WinNetworkWorkbench.Tests/WinNetworkWorkbench.Tests.csproj -c Release
+      - name: Publish WinUI 3 for Windows x64
+        run: dotnet publish ./src/WinNetworkWorkbench.WinUI/WinNetworkWorkbench.WinUI.csproj -c Release -o ./dist/WinNetworkWorkbench.WinUI
+      - name: Verify executable and XAML resource index
+        run: |
+          $out = "./dist/WinNetworkWorkbench.WinUI"
+          foreach ($file in @("WinNetworkWorkbench.WinUI.exe", "WinNetworkWorkbench.WinUI.pri", "Microsoft.UI.Xaml.dll")) {
+            if (!(Test-Path -LiteralPath (Join-Path $out $file) -PathType Leaf)) { throw "Missing $file" }
+          }

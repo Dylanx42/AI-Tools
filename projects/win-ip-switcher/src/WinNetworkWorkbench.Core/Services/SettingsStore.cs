@@ -171,6 +171,16 @@ public sealed class SettingsStore
     }
 
     public IPv4Preset RenamePreset(string presetId, string rawNewName)
+        => EditPresetCore(presetId, rawNewName, null);
+
+    public IPv4Preset EditPreset(string presetId, string name, string address, string mask, string? gateway)
+    {
+        var (manual, error) = ManualIPv4.Parse(address, mask, gateway);
+        if (manual == null) throw new InvalidOperationException(error ?? "IPv4 参数无效。");
+        return EditPresetCore(presetId, name, manual);
+    }
+
+    private IPv4Preset EditPresetCore(string presetId, string rawNewName, ManualIPv4? manual)
     {
         var name = (rawNewName ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();
         if (string.IsNullOrEmpty(name) || name.IndexOf('\0') >= 0)
@@ -190,9 +200,11 @@ public sealed class SettingsStore
             if (conflict)
                 throw new InvalidOperationException($"该网卡下已存在同名预设「{name}」。");
 
-            var updated = current with { Name = name };
+            var updated = manual == null ? current with { Name = name }
+                : current with { Name = name, Address = manual.Address, Mask = manual.SubnetMask, Router = manual.Gateway };
             Data.SavedIPv4Presets[idx] = updated;
-            SaveLocked();
+            try { SaveLocked(); }
+            catch { Data.SavedIPv4Presets[idx] = current; throw; }
             return updated;
         }
     }
