@@ -2,7 +2,7 @@
 
 > **用途**：长期跟踪 DeepSeek Harness 官方与插件生态；本文件只维护“当前状态”，每日历史看 `history/YYYY-MM.md`。  
 > **当前策略**：只观察 / 比较 / 记录，不安装、下载或运行第三方插件。  
-> **最后整理**：2026-12-16  
+> **最后整理**：2026-12-17  
 > **迁移到 AI-Tools**：2026-08-29
 >
 > **审计范围**：12-13 恢复同步并更新已复核的官方主线；10-08 至 11 月末历史仍有缺口。未更新的社区项目行保留 9 月历史快照（等级与成熟度不代表当前版本已验证），须逐项重审。见 [12 月历史](history/2026-12.md)。
@@ -20,7 +20,7 @@
 |---|---|---|---|---|
 | Anchored Standard / 动态 Tool Schema | 历史 Harness/Agent Scaffold 研究基线；不默认视为生产能力增强插件，trajectory fingerprint 不等于 Ability | 实验性研究 | 官方 0.3.0 RC 已提供按来源观察指令、有效 Prompt 与工具变化；机制重叠并非性能证明 | 同模型同 Harness Standard/Minimal/Anchored paired A/B、硬指标；历史 98/99/99 与 generic preset 分开，模型 cohort 分开 |
 | dsh-routing-suite | 任务分类 → persona/reasoning 路由 → 近距离 Context 注入；官方已提供“动态修改 system prompt 且不破坏 KV Cache”的模型能力面 | 实验性 | `0.1.5-rc.1` 正式收录 opt-in dynamic system-prompt update without KV-cache invalidation | 支持模型范围；cache hit / trajectory / persona A/B；routing-suite 是否复用官方 capability |
-| dsh-mcp-lazy | 按需暴露工具仍有研究价值；官方 0.3.0 RC 已提供 MCP 按需加载，第三方差异化待验证 | 历史可尝鲜 / 当前兼容未审 | 0.3.0-rc.1 官方连接器与 MCP lazy loading | 激活准确率、Schema 成本、required/optional fault isolation、官方机制替代范围 |
+| dsh-mcp-lazy | 官方底层支持按需加载，但 Browser per-session mount 尚有未接通报告；第三方差异化待核 | 历史可尝鲜 / 当前兼容未审 | 12-17 #15902 rc.3 作者补丁工具数 72→49，未独立复现 | Browser mount、scope visibility、Schema 成本、fault isolation、任务硬指标 |
 | dsh-context | 多 Agent Context/拓扑观察；0.94.1 已适配 rc.1，0.95.3 补齐压缩/裁剪负向差值与注入输入摘要 | 作者/索引声明支持 rc.2 / 独立回归待验 | 12-14 v0.95.3：d7a50f3f、7c31de55；观测完整性改善，非能力增益 | 冷会话投影、缓存失效、分类差值守恒、官方 trajectory 对照 |
 | Minimal Harness / byte-stable prompt | 少工具、稳定前缀、压缩输出降低 Harness 干扰 | 实验性 | 官方 0.1.5 将动态 system prompt + KV-cache 保持推进到 RC | 可复现 benchmark；极简 prompt 与动态 prompt 能否同时保持 cache 与身份/约束稳定 |
 
@@ -50,7 +50,7 @@
 | 项目 / 方向 | 当前判断 | 成熟度 | 最近实质变化 | 下一观察点 |
 |---|---|---|---|---|
 | dsh-market | 历史插件生命周期、诊断与恢复能力；官方市场已支持 Git 来源，差异化和兼容待重新核验 | 历史可日常使用 / 当前未审 | 0.3.0-rc.1 官方市场支持 Git 仓库来源（含私有仓库） | 来源信任、权限、失败回滚、版本锁定、真实兼容验证 |
-| Compatibility / Upgrade Skills / upstream-radar | “版本匹配”远远不足；兼容 gate 已扩大为 install/platform → bundle/peer topology → Profile/Preset migration → Host/Client RPC → assistant stream/tool/MCP → Session migration/cold recovery/writer integrity | 实验性→正在成型 | 0.1.6-alpha.1 官方包族自身出现缺 `dsh.bundle` 与 duplicate `dsh-scope` identity 问题，证明 package topology 必须成为一级 gate | exact version card；bundle manifest；physical dependency identity；writer integrity；Host RPC；V3 corpus；clean vs in-place upgrade |
+| Compatibility / Upgrade Skills / upstream-radar | 版本准入与实际 ABI 分开；RC→stable 可能出现集中拒绝，需覆盖 manifest/peer/市场预检及既有 Runtime 门禁 | 实验性 / 作者审计待复算 | 12-17 #15901：3956 条声明范围中预测新增 622 条拒绝；非正式版实测 | RC→stable 矩阵、peer 一致性、bundle topology、Host RPC、Session cold recovery、真实运行回归 |
 | Plugin Web/RPC extension seam | 0.1.5 RC 出现公开 `connection.rpc.handle()` 系统性失败：第三方 Web/RPC channel 无法注册，POST 落到 SPA fallback 405；agent-side tools可仍正常，容易形成“半兼容”假象 | RC Plugin ABI 回归 | 公开报告已涉及 dsh-mnemon、dsh-vision-router；rc.2 release notes 未声明修复 | rc.2 / alpha.1 exact-tag real-host；authenticated RPC round-trip；Panel/Sidebar 扩展面是否收敛 |
 | Doctor / Plugin Clinic | 插件故障诊断与恢复；0.1.6 package topology 让“能 import”不再等于“能作为 profile bundle boot” | 可尝鲜 | 0.1.6-alpha.1 computer-use bundle 缺 manifest 的社区复核指出部分 boot-check 可假绿灯 | bundle manifest、peer duplication、V3/旧 preset/RPC 自动诊断、与 Market 整合 |
 | Index / Profile / Distribution | 旧 agents 配置启动失败获 rc.2 官方修复声明；rc.1 插件管理后 bundle inventory 静默缩减报告待核 | RC / 兼容风险 | 12-14 #15554 macOS 单报告 bundle 36→19；rc.2 未明确声明修复该问题 | 升级/启停前后 inventory、配置事务、bundle schema、peer identity、回滚与冷恢复 |
