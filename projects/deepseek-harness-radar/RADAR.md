@@ -2,7 +2,7 @@
 
 > **用途**：长期跟踪 DeepSeek Harness 官方与插件生态；本文件只维护“当前状态”，每日历史看 `history/YYYY-MM.md`。  
 > **当前策略**：只观察 / 比较 / 记录，不安装、下载或运行第三方插件。  
-> **最后整理**：2026-12-20  
+> **最后整理**：2026-12-21  
 > **迁移到 AI-Tools**：2026-08-29
 >
 > **审计范围**：12-13 恢复同步并更新已复核的官方主线；10-08 至 11 月末历史仍有缺口。未更新的社区项目行保留 9 月历史快照（等级与成熟度不代表当前版本已验证），须逐项重审。见 [12 月历史](history/2026-12.md)。
@@ -24,6 +24,8 @@
 | dsh-context | 多 Agent Context/拓扑观察；0.94.1 已适配 rc.1，0.95.3 补齐压缩/裁剪负向差值与注入输入摘要 | 作者/索引声明支持 rc.2 / 独立回归待验 | 12-14 v0.95.3：d7a50f3f、7c31de55；观测完整性改善，非能力增益 | 冷会话投影、缓存失效、分类差值守恒、官方 trajectory 对照 |
 | Minimal Harness / byte-stable prompt | 少工具、稳定前缀、压缩输出降低 Harness 干扰 | 实验性 | 官方 0.1.5 将动态 system prompt + KV-cache 保持推进到 RC | 可复现 benchmark；极简 prompt 与动态 prompt 能否同时保持 cache 与身份/约束稳定 |
 
+| Agent Tool Registry / readiness | P0；首次请求工具集合变化与已声明工具执行失败为不同契约问题 | 作者报告 / 未独立复现 | 12-21 #16185 rc.4 33→35；#16151 39 会话中 12 次 bash UNKNOWN_TOOL，版本归因近似 | 首请求 readiness、KV cache 命中、step registry snapshot、热载与恢复一致性 |
+
 ## 🔥 P0｜Agent / Runtime
 
 | 项目 / 方向 | 当前判断 | 成熟度 | 最近实质变化 | 下一观察点 |
@@ -42,7 +44,7 @@
 | 项目 / 方向 | 当前判断 | 成熟度 | 最近实质变化 | 下一观察点 |
 |---|---|---|---|---|
 | 官方 DSH | **主观察 RC：0.3.0-rc.4；直接对照 rc.3，生产基线待评定。** | RC / 未独立回归 | 12-17 rc.4 Bash description 可省略；12-18 新安全与 Goal 报告待核 | schema/executor 一致性、授权、恢复、第三方 exact-pairing |
-| Session V4 / migration & compaction / scalability | P0；新增 durable journal 重复 seq 分支、workspace membership 缺失；与既有索引/投影风险分开 | RC / 完整性及规模待验证 | 12-20 补核 #16057 rc.3 三份日志分支重叠、reader fail-closed；#15906 cwd-only membership 缺失，候选补丁有修正 | writer ownership、durable tail/seq 校验、inbox 恢复竞态、分支保全、strict cold reopen、workspace attach/复用、索引资源隔离 |
+| Session V4 / migration & compaction / scalability | P0；新增 durable journal 重复 seq 分支、workspace membership 缺失、冷排序缓存依赖；与既有索引/投影风险分开 | RC / 完整性及规模待验证 | 12-20 补核 #16057 rc.3 三份日志分支重叠、reader fail-closed；#15906 cwd-only membership 缺失，候选补丁有修正；12-21 #16112 rc.4 冷排序 false negative | writer ownership、durable tail/seq 校验、inbox 恢复竞态、分支保全、strict cold reopen、workspace attach/复用、索引资源隔离、冷/热排序与分页一致性 |
 | 官方 DeepSeek Provider | Provider/模型探测继续成熟；此前 `llm-pi-ai` 无效配置导致整个模型设置入口消失的问题已在 0.1.5 RC release notes 明确修复 | RC | `0.1.5-rc.1` 新增 DeepSeek-V41-Flash 默认模型、任意历史 system prompt update；修复失效 pi-ai 配置吞掉模型设置入口，并加强 Base URL 校验 | reasoning token accounting、Gateway dialect、模型 capability negotiation、默认模型切换影响 |
 | Codex / ChatGPT Provider | 官方/社区委派路线继续演进；OAR 新版原生 Antigravity 支持为社区候选，不是官方已发布能力 | 社区自测 / 独立回归待验 | 12-15 #15673 rc.2 OAR 0.154.0 补丁，作者报告 Codex 与 Antigravity 三路线通过；12-14 master #10399 pi-ai 1.10.0 | 上游合并、真实账户、权限、one-shot settlement、元数据、跨版本回归 |
 | 多模型 Router | 按任务复杂度切模型 / Provider；reasoning token accounting 已成为长期会话路由的新约束 | 早期实验 | 0.1.6 Alpha compaction 报告显示 reasoning model 不能只按总 maxTokens 估算 summarizer 可用输出 | fallback、成本/质量数据、reasoning/output budget、能力探测自动路由 |
