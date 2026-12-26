@@ -158,7 +158,10 @@ public sealed class WinUiPreviewTests
         Ordered(ping, "AddPingText(false)", "AddPingText(true)", "UiBoundary.PrepareTargets(loopback ?",
             "snapshot.Monitoring", "if (hosts is null)", "if (_ping.IsMonitoring)", "_ping.AddTargetsFromText(hosts)");
         Assert.Single(Regex.Matches(ping, @"\.AddTargetsFromText\(").Cast<Match>());
-        Ordered(ping, "void StopPing(", "engine.StopPreservingResults()", "void ResetPing(", "engine.ClearAllTargets()",
+        Ordered(ping, "void StartPause(", "UiBoundary.DecidePingAction(_displayedPing, engine.GetSnapshot())",
+            "action == PingRunAction.Start", "engine.StartMonitoring()", "action == PingRunAction.TogglePause",
+            "engine.PauseOrResumeGlobal()", "void StopPing(", "engine.StopPreservingResults()",
+            "void ResetPing(", "engine.ClearAllTargets()",
             "Targets.IsEnabled = AddButton.IsEnabled = LoopbackButton.IsEnabled = !Smoke && !snapshot.Monitoring",
             "UiBoundary.HasPingResults(filtered)", "void SavePing(", "if (!UiBoundary.HasPingResults(filtered))");
         Assert.DoesNotContain("StopMonitoring(", ping);

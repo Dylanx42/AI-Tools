@@ -52,8 +52,9 @@ public sealed partial class MainWindow
 
     private void StartPause(object sender, RoutedEventArgs e) => ChangePing(engine =>
     {
-        if (engine.IsMonitoring) engine.PauseOrResumeGlobal();
-        else engine.StartMonitoring();
+        var action = UiBoundary.DecidePingAction(_displayedPing, engine.GetSnapshot());
+        if (action == PingRunAction.Start) engine.StartMonitoring();
+        else if (action == PingRunAction.TogglePause) engine.PauseOrResumeGlobal();
     });
 
     private void StopPing(object sender, RoutedEventArgs e) => ChangePing(engine => engine.StopPreservingResults());

@@ -82,8 +82,19 @@ internal static class SmokePreview
 }
 
 // 此文件也由测试项目直接编译，以下界面规则不依赖窗口或探测服务。
+internal enum PingRunAction { RefreshOnly, Start, TogglePause }
+
 internal static class UiBoundary
 {
+    internal static PingRunAction DecidePingAction(PingTopSnapshot? displayed, PingTopSnapshot current)
+    {
+        // 引擎可能在下一次界面刷新前中止，不能把旧按钮上的暂停或恢复解释为开始。
+        if (displayed is null || displayed.Monitoring != current.Monitoring ||
+            displayed.GloballyPaused != current.GloballyPaused)
+            return PingRunAction.RefreshOnly;
+        return displayed.Monitoring ? PingRunAction.TogglePause : PingRunAction.Start;
+    }
+
     // 停止事件只能作用于按钮所属的那次追踪。引擎可能先于定时刷新结束。
     internal static bool CanStopTrace(object sender, object? activeButton, MtrStateSnapshot? displayed, bool running) =>
         ReferenceEquals(sender, activeButton) && displayed is { Running: true } && running;

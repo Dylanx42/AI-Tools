@@ -117,6 +117,47 @@ public sealed class EngineRegressionTests
         Assert.DoesNotContain(A, ReportExporter.ToCsv(report));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TraceHopFailureKeepsOnlyCompletedRounds(bool throws)
+    {
+        using var failure = new Pending();
+        int targetSamples = 0;
+        var session = new Session((ip, ttl, ct) =>
+        {
+            if (ttl == 1)
+                return Task.FromResult(new IcmpProbeOutcome(false, 1, B, IcmpReplyStatus.TtlExpiredTransit, null, 1));
+            if (ttl == 128 && ip == A && ++targetSamples == 2)
+                return failure.Hold(ip, ttl, ct);
+            return Task.FromResult(Reply(ip, 3));
+        });
+        using var trace = new MtrEngine(new Inventory(), Fakes(session));
+        trace.Start(A, 3);
+        var token = await failure.Entered.Task.WaitAsync(Limit);
+        var before = trace.GetSnapshot();
+        Assert.Equal(1, before.CurrentRound);
+        Assert.Equal(2, before.Hops.Count);
+        Assert.NotNull(before.Diagnosis);
+
+        // 第二轮中间跳已应答，终点本地失败，整轮都不能计入统计。
+        if (throws) failure.Result.SetException(new InvalidOperationException("模拟采样异常"));
+        else failure.Result.SetResult(new IcmpProbeOutcome(false, null, null, IcmpReplyStatus.GeneralFailure, null, 1));
+        await trace.Completion.WaitAsync(Limit);
+
+        var after = trace.GetSnapshot();
+        Assert.False(after.Running);
+        Assert.True(token.IsCancellationRequested);
+        Assert.Contains("已停止", after.Phase);
+        Assert.Contains("已停止，已保留前 1 轮结果", after.ErrorMessage);
+        Assert.Contains(throws ? "模拟采样异常" : "本地 ICMP 采样失败", after.ErrorMessage);
+        Assert.Equal(A, after.ResolvedIP);
+        Assert.Equal(1, after.CurrentRound);
+        Assert.Equal(before.Hops, after.Hops);
+        Assert.Equal(before.Diagnosis, after.Diagnosis);
+        Assert.Equal(2, ReportExporter.BuildMtrPayload(after, Context).SampleCount);
+    }
+
     [Fact]
     public async Task LateTraceAndPtrCannotChangeSameAddressAfterRestart()
     {

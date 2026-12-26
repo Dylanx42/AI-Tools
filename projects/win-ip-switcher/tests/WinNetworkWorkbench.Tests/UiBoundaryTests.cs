@@ -10,6 +10,34 @@ namespace WinNetworkWorkbench.Tests;
 public sealed class UiBoundaryTests
 {
     [Fact]
+    public void StalePauseOrResumeAfterFailureRequiresAnotherClickToStart()
+    {
+        var stopped = SmokePreview.Ping() with { StatusMessage = "监控失败：示例异常" };
+        var running = stopped with { Monitoring = true, StatusMessage = "正在监控…" };
+        var paused = running with { GloballyPaused = true, StatusMessage = "已全局暂停采样。" };
+
+        Assert.Equal(PingRunAction.RefreshOnly, UiBoundary.DecidePingAction(running, stopped));
+        Assert.Equal(PingRunAction.RefreshOnly, UiBoundary.DecidePingAction(paused, stopped));
+        Assert.Equal(PingRunAction.RefreshOnly, UiBoundary.DecidePingAction(null, stopped));
+        Assert.Equal(PingRunAction.Start, UiBoundary.DecidePingAction(stopped, stopped));
+    }
+
+    [Fact]
+    public void PingToggleRequiresMatchingRunStateButAllowsNewSamples()
+    {
+        var stopped = SmokePreview.Ping();
+        var running = stopped with { Monitoring = true };
+        var paused = running with { GloballyPaused = true };
+
+        Assert.Equal(PingRunAction.RefreshOnly, UiBoundary.DecidePingAction(stopped, running));
+        Assert.Equal(PingRunAction.RefreshOnly, UiBoundary.DecidePingAction(stopped, paused));
+        Assert.Equal(PingRunAction.RefreshOnly, UiBoundary.DecidePingAction(running, paused));
+        Assert.Equal(PingRunAction.RefreshOnly, UiBoundary.DecidePingAction(paused, running));
+        Assert.Equal(PingRunAction.TogglePause, UiBoundary.DecidePingAction(running, running with { OnlineCount = 0 }));
+        Assert.Equal(PingRunAction.TogglePause, UiBoundary.DecidePingAction(paused, paused));
+    }
+
+    [Fact]
     public void CompletedTraceAndIdenticalTargetInNextRunRejectOldStop()
     {
         var first = new object();

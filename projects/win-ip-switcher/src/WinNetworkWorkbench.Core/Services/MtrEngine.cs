@@ -543,9 +543,19 @@ public sealed class MtrEngine : IDisposable
             lock (_sync)
             {
                 if (_run != run) return;
-                ResetLocked();
-                _phase = failurePhase;
-                _errorMessage = ex.Message;
+                if (_currentRound > 0)
+                {
+                    // 整轮采样成功后才写入统计，失败轮无需回滚。
+                    CancelRunLocked();
+                    _phase = "采样失败，已停止";
+                    _errorMessage = $"{_phase}，已保留前 {_currentRound} 轮结果。{ex.Message}";
+                }
+                else
+                {
+                    ResetLocked();
+                    _phase = failurePhase;
+                    _errorMessage = ex.Message;
+                }
                 NotifyLocked();
             }
         }
