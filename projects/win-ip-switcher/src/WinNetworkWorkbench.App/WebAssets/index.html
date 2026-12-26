@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none';">
+  <title>IP 快捷设置 · 网络工作台</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body data-theme="light">
+  <div id="app" class="wb-app">
+    <header class="wb-topbar">
+      <nav class="wb-tabs-pill" id="wb-tabs" role="tablist" aria-label="功能页签"></nav>
+      <div class="wb-topbar-right">
+        <button id="btn-quick-open" class="btn ghost small" title="打开托盘速览 (Ctrl+Shift+I)">速览</button>
+        <div class="popover-anchor">
+          <button id="btn-appearance" class="btn ghost small strong" aria-haspopup="true">外观 <span class="caret">▾</span></button>
+          <div id="menu-appearance" class="popover-menu right" hidden></div>
+        </div>
+      </div>
+    </header>
+    <div id="global-notice" class="wb-global-notice" hidden>
+      <span id="global-notice-text"></span>
+      <button id="global-notice-close" class="btn icon-only tiny">✕</button>
+    </div>
+    <main id="wb-stage" class="wb-stage">
+      <section id="pane-network" class="wb-pane" hidden></section>
+      <section id="pane-pingTop" class="wb-pane" hidden></section>
+      <section id="pane-mtr" class="wb-pane" hidden></section>
+      <section id="pane-nmap" class="wb-pane" hidden></section>
+      <section id="pane-joint" class="wb-pane" hidden></section>
+    </main>
+  </div>
+  <div id="modal-root"></div>
+  <div id="ctx-menu" class="context-menu" hidden></div>
+  <div id="toast" class="toast" hidden></div>
+  <div id="chart-tip" class="chart-tip" hidden></div>
+
+  <script src="icons.js"></script>
+  <script src="app.js"></script>
+  <script src="tab-network.js"></script>
+  <script src="tab-pingtop.js"></script>
+  <script src="tab-mtr.js"></script>
+  <script src="tab-nmap.js"></script>
+  <script src="tab-joint.js"></script>
+</body>
+</html>
