@@ -16,7 +16,7 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Workbench.ico</ApplicationIcon>
     <RootNamespace>WinNetworkWorkbench.Desktop</RootNamespace>
-    <Version>2.5.0-winui.1</Version>
+    <Version>0.1.0-preview.2</Version>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

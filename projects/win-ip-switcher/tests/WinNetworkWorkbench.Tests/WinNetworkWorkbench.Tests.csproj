@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\src\WinNetworkWorkbench.Core\WinNetworkWorkbench.Core.csproj" />
     <!-- 直接测试应用的合成参数解析和内存样本，脚本作为资源供参数校验测试读取。 -->
     <Compile Include="..\..\src\WinNetworkWorkbench.WinUI\SmokePreview.cs" Link="SmokePreview.cs" />
+    <Compile Include="..\..\src\WinNetworkWorkbench.WinUI\DisplayVersion.cs" Link="DisplayVersion.cs" />
     <EmbeddedResource Include="..\smoke-winui.ps1" LogicalName="smoke-winui.ps1" />
   </ItemGroup>
 </Project>

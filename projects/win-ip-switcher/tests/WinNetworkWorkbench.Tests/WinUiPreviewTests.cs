@@ -15,6 +15,35 @@ public sealed class WinUiPreviewTests
         File.ReadAllText(Path.Combine(Path.GetDirectoryName(testFile)!, "..", "..", "src",
             "WinNetworkWorkbench.WinUI", name));
 
+    [Theory]
+    [InlineData("0.1.0-preview.2+abc123", "0.1.0-preview.2")]
+    [InlineData("4.12.0-rc.8", "4.12.0-rc.8")]
+    [InlineData("4.12.0+build.7", "4.12.0")]
+    [InlineData(" 4.12.0 ", "4.12.0")]
+    [InlineData("+build.9", "版本未知")]
+    [InlineData(null, "版本未知")]
+    [InlineData("   ", "版本未知")]
+    public void VersionLabelKeepsReleaseAndDropsBuildMetadata(string? raw, string expected)
+    {
+        Assert.Equal(expected, DisplayVersion.FromInformationalVersion(raw));
+    }
+
+    [Fact]
+    public void SettingsUseBuildVersionAndManifestTracksNumericVersion()
+    {
+        XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        var label = XDocument.Parse(Source("MainWindow.xaml")).Descendants()
+            .Single(node => node.Attribute(x + "Name")?.Value == "VersionLabel");
+        Assert.Null(label.Attribute("Text"));
+        Ordered(Source("MainWindow.xaml.cs"), "InitializeComponent();", "VersionLabel.Text =", "{DisplayVersion.Current}");
+
+        var version = XDocument.Parse(Source("WinNetworkWorkbench.WinUI.csproj"))
+            .Descendants("Version").Single().Value;
+        var identity = XDocument.Parse(Source("app.manifest")).Descendants()
+            .Single(node => node.Name.LocalName == "assemblyIdentity");
+        Assert.Equal(version.Split(new[] { '-', '+' }, 2)[0] + ".0", identity.Attribute("version")?.Value);
+    }
+
     private static void Ordered(string text, params string[] fragments)
     {
         int start = 0;
