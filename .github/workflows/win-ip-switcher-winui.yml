@@ -1,0 +1,44 @@
+name: Windows 网络工作台只读预览
+
+on:
+  push:
+    paths:
+      - "projects/win-ip-switcher/**"
+      - ".github/workflows/win-ip-switcher-winui.yml"
+  pull_request:
+    paths:
+      - "projects/win-ip-switcher/**"
+      - ".github/workflows/win-ip-switcher-winui.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  winui:
+    name: WinUI 3 自包含应用（x64，${{ matrix.shell }}）
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+    defaults:
+      run:
+        working-directory: projects/win-ip-switcher
+        shell: ${{ matrix.shell }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: 验证冒烟脚本拒绝非法参数、链接目录、无效产物和手动复用编号
+        run: ./tests/check-winui.ps1 -Case Inputs
+      - name: 用合成控件验证页面、可见性和接口数量
+        run: ./tests/check-winui.ps1 -Case Page
+      - name: 用合成窗口和时钟验证延迟就绪及超时
+        run: ./tests/check-winui.ps1 -Case Timing
+      - name: 运行 xUnit、构建 Release 并验证合成网络页和正常退出
+        run: ./build-winui.ps1 -RunTests -SmokeTest

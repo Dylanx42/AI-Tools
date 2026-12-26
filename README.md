@@ -11,8 +11,10 @@
 | 工具 | 平台 | 正式版或已发布版本 | 试用版 |
 | --- | --- | --- | --- |
 | IP 快捷设置 · Mac | macOS | [2.3.0 正式版（DMG）](https://github.com/Dylanx42/AI-Tools/releases/tag/mac-ip-switcher-v2.3.0) | [2.5.0-beta.1（DMG）](https://github.com/Dylanx42/AI-Tools/releases/tag/mac-ip-switcher-v2.5.0-beta.1) |
-| IP 快捷设置 · Windows | Windows | 尚未正式发布 | [移植 PR #59（未合并，不是官方安装包）](https://github.com/Dylanx42/AI-Tools/pull/59) |
+| Windows 网络工作台 | Windows x64 | 尚未正式发布 | [WinUI 3 只读预览 · 从源码试用](./projects/win-ip-switcher/README.md) |
 | RackTool Skill | Agent Skill | [2026.12.04.1 发布页](https://github.com/Dylanx42/AI-Tools/releases/tag/racktool-skill-v2026.12.04.1) | 见项目 README |
+
+Windows 版的移植基础来自 [Z-ayaka 的 PR #59](https://github.com/Dylanx42/AI-Tools/pull/59)，当前预览的[来源与分工](./projects/win-ip-switcher/README.md#来源与分工)见项目说明。
 
 其他工具请从下方项目表查看对应 README。DeepSeek Harness Radar 是观察报告，直接看[跟踪面板](projects/deepseek-harness-radar/RADAR.md)。
 
@@ -27,6 +29,7 @@
 | 项目 | 类型 | 做什么 |
 | --- | --- | --- |
 | [mac-ip-switcher](./projects/mac-ip-switcher/) | macOS 菜单栏 | 网络工作台，支持网络配置、批量 Ping 上线核对与交接、路径追踪、端口检测、综合诊断和菜单栏速览 |
+| [win-ip-switcher](./projects/win-ip-switcher/README.md) | Windows · WinUI 3 | 网络配置只读预览，提供合成演示、批量 Ping、路径追踪和本机诊断 |
 | [codex-quota-bar](./projects/codex-quota-bar/) | macOS 菜单栏 | 看 Codex 额度还剩多少 |
 | [deepseek-harness-radar](./projects/deepseek-harness-radar/) | 观察笔记 | 跟踪 DeepSeek Harness 官方和插件生态 |
 | [racktool](./projects/racktool/) | Excel 工具 | 机柜表读取、核对和本地驾驶舱 |
@@ -43,6 +46,7 @@
 ├── .github/workflows/     # 只在对应项目改动时跑的检查
 └── projects/
     ├── mac-ip-switcher/
+    ├── win-ip-switcher/
     ├── codex-quota-bar/
     ├── deepseek-harness-radar/
     ├── racktool/
