@@ -20,11 +20,13 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
         shell: [pwsh, powershell]
     defaults:
       run:
         working-directory: projects/win-ip-switcher
+        shell: ${{ matrix.shell }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,7 +35,6 @@ jobs:
         with:
           dotnet-version: "10.0.x"
       - name: 验证冒烟脚本拒绝非法参数、链接目录、无效产物和手动复用编号
-        shell: ${{ matrix.shell }}
         run: |
           $smoke = './tests/smoke-winui.ps1'
           $id = [Guid]::NewGuid().ToString('N')
@@ -75,7 +76,6 @@ jobs:
               if ($_.Exception.Message -notlike '*build-winui.ps1 -SmokeTest*') { throw }
           }
       - name: 用合成控件验证页面、可见性和接口数量
-        shell: ${{ matrix.shell }}
         run: |
           # 只提取脚本自身的判定函数，不调用启动逻辑。
           $ast = (Get-Command ./tests/smoke-winui.ps1).ScriptBlock.Ast
@@ -109,7 +109,6 @@ jobs:
           $page.Current.Name = '路径追踪'
           if (& $check -Texts @($notice, $page, $data)) { throw '目标页面错误仍通过。' }
       - name: 用合成窗口和时钟验证延迟就绪及超时
-        shell: ${{ matrix.shell }}
         run: |
           $ast = (Get-Command ./tests/smoke-winui.ps1).ScriptBlock.Ast
           $wait = $ast.Find({
@@ -149,5 +148,4 @@ jobs:
               } catch [System.TimeoutException] { }
           }
       - name: 运行 xUnit、构建 Release 并验证合成网络页和正常退出
-        shell: ${{ matrix.shell }}
         run: ./build-winui.ps1 -RunTests -SmokeTest
