@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -37,12 +38,19 @@ from racktool.models.workbook import WorkbookInfo
 _A1_PATTERN = re.compile(r"^\$?([A-Za-z]+)\$?(\d+)(?::\$?([A-Za-z]+)\$?(\d+))?$")
 
 
-def _natural_key(value: Any) -> tuple[tuple[int, Any], ...]:
-    return tuple(
-        (0, int(part)) if part.isdigit() else (1, part.casefold())
-        for part in re.split(r"(\d+)", str(value))
-        if part
-    )
+def _natural_key(value: Any) -> tuple[tuple[int, int, str], ...]:
+    # 只把十进制数字当数值。按有效位数、数字文本排序，避免长编号触发 int 的位数上限。
+    parts: list[tuple[int, int, str]] = []
+    for part in re.split(r"(\d+)", str(value)):
+        if not part:
+            continue
+        if not part.isdecimal():
+            parts.append((1, 0, part.casefold()))
+            continue
+        digits = part if part.isascii() else "".join(str(unicodedata.decimal(c)) for c in part)
+        significant = digits.lstrip("0") or "0"
+        parts.append((0, len(significant), significant))
+    return tuple(parts)
 
 
 def _column_index(letters: str) -> int:
