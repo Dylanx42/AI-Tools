@@ -124,7 +124,14 @@ internal static class LocalFileSave
             // 独占打开且不跟随重解析点。核验与标记删除共用同一句柄，避免先关闭再按路径误删。
             const uint readAndDelete = 0x80000000 | 0x00010000;
             const uint openExisting = 3, openReparsePoint = 0x00200000;
-            using var handle = CreateFileW(path, readAndDelete, 0, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
+            // 原生 CreateFileW 不会像 .NET File 一样自动给长路径加扩展前缀。
+            // 完整构建目录加上目标组的临时名或备份名可能刚好达到 MAX_PATH。
+            var nativePath = Path.GetFullPath(path);
+            if (nativePath.Length >= 260 && !nativePath.StartsWith(@"\\?\", StringComparison.Ordinal)
+                && !nativePath.StartsWith(@"\\.\", StringComparison.Ordinal))
+                nativePath = nativePath.StartsWith(@"\\", StringComparison.Ordinal)
+                    ? @"\\?\UNC\" + nativePath[2..] : @"\\?\" + nativePath;
+            using var handle = CreateFileW(nativePath, readAndDelete, 0, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
             if (handle.IsInvalid || Identify(handle) != id) return false;
             using var stream = new FileStream(handle, FileAccess.Read);
             if (!Matches(stream, expected)) return false;

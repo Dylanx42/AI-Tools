@@ -34,7 +34,7 @@ $tests = Join-Path $PSScriptRoot 'tests/WinNetworkWorkbench.Tests/WinNetworkWork
 Push-Location -LiteralPath $PSScriptRoot
 try {
     if ($RunTests) {
-        dotnet test $tests -c Release --artifacts-path (Join-Path $run 'test-build') --results-directory (Join-Path $run 'results') --verbosity quiet -- RunConfiguration.TreatNoTestsAsError=true
+        dotnet test $tests -c Release --artifacts-path (Join-Path $run 'test-build') --results-directory (Join-Path $run 'results') --verbosity minimal -- RunConfiguration.TreatNoTestsAsError=true
         if ($LASTEXITCODE -ne 0) { throw "xUnit 测试失败，退出码 $LASTEXITCODE" }
     }
 

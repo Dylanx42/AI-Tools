@@ -238,6 +238,34 @@ public sealed class StoreExportRegressionTests : IDisposable
     }
 
     [Fact]
+    public void LongBuildPathDoesNotLeaveVerifiedBackupOrTemporaryFiles()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var child = Path.Combine(_folder.Root, "long-" + new string('a', 145));
+        var root = Directory.CreateDirectory(child).FullName;
+        var path = Path.Combine(root, "ping-top-target-groups-v1.json");
+        try
+        {
+            Assert.True(path.Length + 37 >= 260);
+            var storage = new PingTopTargetGroupStorage(root);
+            storage.Save([new("id", "初始", ["192.0.2.1"])]);
+            var group = Assert.Single(storage.Load(out var version));
+            storage.Save([group with { Name = "新的" }], version);
+            Assert.Equal("新的", Assert.Single(storage.Load()).Name);
+            Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+            Assert.Empty(Directory.GetFiles(root, "*.bak"));
+        }
+        finally
+        {
+            if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("长路径测试目录已被替换。");
+            File.Delete(path);
+            File.Delete(path + ".lock");
+            Directory.Delete(root);
+        }
+    }
+
+    [Fact]
     public void GroupEditAfterComparisonKeepsTheActualDisplacedBytesAndRejectsStaleRetry()
     {
         var storage = new PingTopTargetGroupStorage(_folder.Root);
