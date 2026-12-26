@@ -11,7 +11,7 @@
 | 工具 | 平台 | 正式版或已发布版本 | 试用版 |
 | --- | --- | --- | --- |
 | IP 快捷设置 · Mac | macOS | [2.3.0 正式版（DMG）](https://github.com/Dylanx42/AI-Tools/releases/tag/mac-ip-switcher-v2.3.0) | [2.5.0-beta.1（DMG）](https://github.com/Dylanx42/AI-Tools/releases/tag/mac-ip-switcher-v2.5.0-beta.1) |
-| Windows 网络工作台 | Windows x64 | 尚未正式发布 | [WinUI 3 只读预览 · 从源码试用](./projects/win-ip-switcher/README.md) |
+| Windows 网络工作台 | Windows x64 | 尚未正式发布 | [0.1.0-preview.1 只读预览（ZIP）](https://github.com/Dylanx42/AI-Tools/releases/tag/win-ip-switcher-v0.1.0-preview.1) |
 | RackTool Skill | Agent Skill | [2026.12.04.1 发布页](https://github.com/Dylanx42/AI-Tools/releases/tag/racktool-skill-v2026.12.04.1) | 见项目 README |
 
 Windows 版的移植基础来自 [Z-ayaka 的 PR #59](https://github.com/Dylanx42/AI-Tools/pull/59)，当前预览的[来源与分工](./projects/win-ip-switcher/README.md#来源与分工)见项目说明。

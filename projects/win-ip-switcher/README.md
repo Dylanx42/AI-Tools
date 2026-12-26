@@ -4,6 +4,22 @@
 
 “只读”指系统网络配置。普通模式可以保存本地偏好和预设、复制地址、导出文件，也可以由操作者手动发起诊断。程序不更改 IP、网关或 DNS，不申请管理员权限，不包含网段发现或远程端口扫描。
 
+## 下载预览版
+
+从 [0.1.0-preview.1 发布页](https://github.com/Dylanx42/AI-Tools/releases/tag/win-ip-switcher-v0.1.0-preview.1) 下载 Windows x64 的 ZIP 和校验文件 `WinNetworkWorkbench-0.1.0-preview.1-win-x64.zip.sha256`。这个预览包已包含运行组件，无需安装 .NET SDK。应用未签名，请遵守本机运行策略。
+
+在下载目录打开 PowerShell，将下面命令输出的完整 64 位十六进制哈希值与校验文件开头的 SHA-256 对照，忽略大小写。如果不同，请勿运行。
+
+```powershell
+(Get-FileHash .\WinNetworkWorkbench-0.1.0-preview.1-win-x64.zip -Algorithm SHA256).Hash
+```
+
+校验通过后，完整解压到新目录。在解压出的 `WinUI-x64` 目录打开 PowerShell，运行以下命令进入合成演示。**直接双击 EXE 会进入普通模式。**
+
+```powershell
+.\WinNetworkWorkbench.WinUI.exe --smoke-test --smoke-page=network
+```
+
 ## 从源码试用
 
 在 Windows 的 64 位 PowerShell 中进入本目录。需要 .NET 10 SDK 和首次还原 NuGet 包的网络访问。当前只构建 `win-x64`，目标最低版本为 Windows 10 2004，推荐 Windows 11。遵守本机脚本执行策略。
