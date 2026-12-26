@@ -2,7 +2,7 @@
 
 > **用途**：长期跟踪 DeepSeek Harness 官方与插件生态；本文件只维护“当前状态”，每日历史看 `history/YYYY-MM.md`。  
 > **当前策略**：只观察 / 比较 / 记录，不安装、下载或运行第三方插件。  
-> **最后整理**：2026-12-25  
+> **最后整理**：2026-12-26  
 > **迁移到 AI-Tools**：2026-08-29
 >
 > **审计范围**：12-13 恢复同步并更新已复核的官方主线；10-08 至 11 月末历史仍有缺口。未更新的社区项目行保留 9 月历史快照（等级与成熟度不代表当前版本已验证），须逐项重审。见 [12 月历史](history/2026-12.md)。
@@ -29,15 +29,17 @@
 
 | Request-time Context projection / pre-send policy | P0；历史选择与强制发送门禁为不同契约；原型未保证请求可重建 | 社区提案 / 未合并确认 | 12-21 #16217 请求投影原型；12-20 #16134 静态审查与 fail-closed 提案 | 日志重建、重试一致性、工具配对、全发送路径覆盖、持久撤销 |
 
-| Provider usage / compaction correctness | P0；异常计量可触发无进展压缩循环 | 单会话作者报告 | 12-22 #16309 rc.4 gateway 异常 usage；12-23 alpha.1 压缩及输出超限重试改进，计量修复未确认 | 计量口径、合理性门禁、压缩进展与恢复 |
+| Provider usage / compaction correctness | P0；异常计量可触发无进展压缩循环 | 单会话作者报告 | 12-22 #16309 rc.4 gateway 异常 usage；12-23 alpha.1 压缩及输出超限重试改进，计量修复未确认；12-26 alpha.2 延迟压缩、保留工具结果 | 计量口径、合理性门禁、压缩进展与恢复 |
 
-| 0.4 Alpha 工具与 Prompt 契约 | P0；工具注册及 PTC Prompt 重构，非 Anchored 能力证明 | 官方 Alpha / 未回归 | 12-23 移除 tool-presentation selector，直接声明 registry，调整进度提示 | 首请求 schema、缓存、同模型 paired A/B、插件迁移 |
+| 0.4 Alpha 工具与 Prompt 契约 | P0；工具注册及 PTC Prompt 重构，alpha.2 CUA 指令按需加载与 scoped-repl 收敛，非 Anchored 能力证明 | 官方 Alpha / 未回归 | 12-23 移除 tool-presentation selector，直接声明 registry，调整进度提示；12-26 alpha.2 CUA skill 延迟注入 | 首请求 schema、缓存、同模型 paired A/B、插件迁移 |
+
+| 工具输出 Unicode / 请求合法性 | P0；非法 UTF-16 内容可持久化并持续触发 Provider 400 | alpha.1 单作者报告 | 12-25 #16532；alpha.2 修复未确认 | 输出边界、写入校验、历史投影与恢复 |
 
 ## 🔥 P0｜Agent / Runtime
 
 | 项目 / 方向 | 当前判断 | 成熟度 | 最近实质变化 | 下一观察点 |
 |---|---|---|---|---|
-| 官方 Agent Teams / Subagent Runtime | P0；统一 Agent API 与实验性续跑；rc.1 并发资源耗尽及续跑崩溃循环报告待核 | 官方实验性 / RC | 12-13 #15506 Windows OOM；12-24 #16435 rc.5 macOS 超大会话自动恢复三次崩溃；alpha.1 Agent API 重构 | cold resume、幂等、资源释放、恢复退避/上限、ownership/settlement、授权继承 |
+| 官方 Agent Teams / Subagent Runtime | P0；统一 Agent API 与实验性续跑；rc.1 并发资源耗尽及续跑崩溃循环报告待核 | 官方实验性 / RC | 12-13 #15506 Windows OOM；12-24 #16435 rc.5 macOS 超大会话自动恢复三次崩溃；alpha.1 Agent API 重构；12-26 alpha.2 Fork 当轮 Context 修复、Fiber 卸载取消与等待 | cold resume、幂等、资源释放、恢复退避/上限、ownership/settlement、授权继承 |
 | dsh-agent-teams | 社区较成熟的 Leader + Persistent Worker + staged approval；需要重新对齐 0.1.5 Agent/Inbox/Session V3，并与 0.1.6 官方 Agent-Team integration seam 对照 | 可尝鲜 / 需版本匹配 | 官方 0.1.6 Alpha 暴露 Agent Team profile × ACP/JSONL 组合失败，说明“官方实验包”本身也不能作为互操作基准 | rc.2 / alpha.1 实际 boot/复杂任务、one-shot 互操作、与官方 Agent Teams contract 收敛程度 |
 | Conductor / Agent orchestration | 多 Agent 编排、依赖与协调；官方 Agent control surface 越来越完整，但等待/恢复与 persistence/surface 互操作仍是关键缺口 | 实验性 | 0.1.6 Alpha 官方 Agent Team profile 在 ACP + JSONL create 阶段出现 integration failure | 状态管理、等待/唤醒、故障恢复、成本可观察性、V3 cold resume、跨 surface persistence |
 | iterate-plugin / 自治闭环 | 社区闭环仍待复审；官方 Goal 恢复后停止门禁存在契约偏差报告 | 实验性 / 当前兼容未审 | 12-18 #15998 rc.4 同一会话两次 resume 后提前 blocked，作者源码与日志 | 连续轮次语义、恢复基线、自动停止、错误累积 |
@@ -50,8 +52,8 @@
 
 | 项目 / 方向 | 当前判断 | 成熟度 | 最近实质变化 | 下一观察点 |
 |---|---|---|---|---|
-| 官方 DSH | **主观察 RC：0.3.0-rc.5；前瞻 0.4.0-alpha.1 单独观察，生产基线待评定。** | RC / 未独立回归 | 12-23 rc.5 PowerShell 参数兼容；alpha.1 Agent/工具/压缩 ABI 变更；12-24 rc.5 自动恢复 OOM 报告；#16511 Windows rc.5/alpha.1 Host OOM 三次，根因未定 | schema/executor 一致性、授权、恢复、第三方 exact-pairing |
-| Session V4 / migration & compaction / scalability | P0；新增 durable journal 重复 seq 分支、workspace membership 缺失、冷排序缓存依赖；与既有索引/投影风险分开 | RC / 完整性及规模待验证 | 12-20 补核 #16057 rc.3 三份日志分支重叠、reader fail-closed；#15906 cwd-only membership 缺失，候选补丁有修正；12-21 #16112 rc.4 冷排序 false negative；12-23 #16349 空 ID 写入后拒绝读取；#16292 rc.4 活跃索引 OOM 与作者补丁对照 | writer ownership、durable tail/seq 校验、inbox 恢复竞态、分支保全、strict cold reopen、workspace attach/复用、索引资源隔离、冷/热排序与分页一致性、写入前 ID 校验、增量索引与缓存失效 |
+| 官方 DSH | **主观察 RC：0.3.0-rc.5；前瞻 0.4.0-alpha.2 单独观察，生产基线待评定。** | RC / 未独立回归 | 12-23 rc.5 PowerShell 参数兼容；alpha.1 Agent/工具/压缩 ABI 变更；12-24 rc.5 自动恢复 OOM 报告；#16511 Windows rc.5/alpha.1 Host OOM 三次，根因未定；12-26 alpha.2 全文搜索、压缩、Fork Context 与 Fiber 生命周期变更 | schema/executor 一致性、授权、恢复、第三方 exact-pairing |
+| Session V4 / migration & compaction / scalability | P0；新增 durable journal 重复 seq 分支、workspace membership 缺失、冷排序缓存依赖；与既有索引/投影风险分开 | RC / 完整性及规模待验证 | 12-20 补核 #16057 rc.3 三份日志分支重叠、reader fail-closed；#15906 cwd-only membership 缺失，候选补丁有修正；12-21 #16112 rc.4 冷排序 false negative；12-23 #16349 空 ID 写入后拒绝读取；#16292 rc.4 活跃索引 OOM 与作者补丁对照；12-26 alpha.2 官方全文索引，OOM 修复未确认 | writer ownership、durable tail/seq 校验、inbox 恢复竞态、分支保全、strict cold reopen、workspace attach/复用、索引资源隔离、冷/热排序与分页一致性、写入前 ID 校验、增量索引与缓存失效 |
 | 官方 DeepSeek Provider | Provider/模型探测继续成熟；此前 `llm-pi-ai` 无效配置导致整个模型设置入口消失的问题已在 0.1.5 RC release notes 明确修复 | RC | `0.1.5-rc.1` 新增 DeepSeek-V41-Flash 默认模型、任意历史 system prompt update；修复失效 pi-ai 配置吞掉模型设置入口，并加强 Base URL 校验 | reasoning token accounting、Gateway dialect、模型 capability negotiation、默认模型切换影响 |
 | Codex / ChatGPT Provider | 官方/社区委派路线继续演进；OAR 新版原生 Antigravity 支持为社区候选，不是官方已发布能力 | 社区自测 / 独立回归待验 | 12-15 #15673 rc.2 OAR 0.154.0 补丁，作者报告 Codex 与 Antigravity 三路线通过；12-14 master #10399 pi-ai 1.10.0 | 上游合并、真实账户、权限、one-shot settlement、元数据、跨版本回归 |
 | 多模型 Router | 按任务复杂度切模型 / Provider；reasoning token accounting 已成为长期会话路由的新约束 | 早期实验 | 0.1.6 Alpha compaction 报告显示 reasoning model 不能只按总 maxTokens 估算 summarizer 可用输出 | fallback、成本/质量数据、reasoning/output budget、能力探测自动路由 |
@@ -104,6 +106,8 @@
 | dsh-plugin-upgrade | 锁定 0.1.3-alpha.1→0.1.5 迁移走廊，提供只读 seam scanner + on-demand upgrade skill；报告使用 40 个真实插件仓做 seam 语料 | 需继续覆盖 `0.1.5-rc.2`→`0.1.6-alpha.1` bundle/peer topology 与 real-host gate |
 | dsh-sandbox-escalation-fix | 针对 Full Access / delegated Subagent 重复 escalation；多份独立复现并给出 rc.2 compatibility | 重点看官方 session-aware Tool Schema projection / same-mode normalization、跨模型 A/B、real-host retry/token 数据 |
 
+| SFWorker 往返优化 Scaffold | #16430 rc.4 作者三组交替对照，探索/规划调用中位数 -50%/-40% | 仅研究线索；源码、模型配置、正确率及独立复现待核，不作生产候选 |
+
 ## 官方 DSH 近期里程碑
 
 | 时间 | 版本 / 变化 | 观察意义 |
@@ -137,6 +141,7 @@
 | **2026-12-17** | **[0.3.0-rc.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.4)** | **上一观察 RC；Bash 参数兼容修复，未独立回归** |
 | 2026-12-23 | [0.3.0-rc.5](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5) | 主观察 RC；PowerShell 兼容与后台状态 |
 | 2026-12-23 | [0.4.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-alpha.1) | 前瞻线；辅助模型、压缩、Agent/Registry ABI 重构，非生产基线 |
+| 2026-12-26 | [0.4.0-alpha.2](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-alpha.2) | 全文搜索、压缩策略、Fork Context、Fiber 生命周期、PTC/Agent ABI；前瞻线 |
 
 ## 当前长期主线
 
