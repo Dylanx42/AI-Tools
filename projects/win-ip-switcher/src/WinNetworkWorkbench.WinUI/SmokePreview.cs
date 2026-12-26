@@ -190,7 +190,7 @@ internal static class NewReport
         if (Path.Exists(path)) throw new IOException(conflict);
         var temporary = Path.Combine(directory, Path.GetRandomFileName() + ".tmp");
         // 创建时即取得重命名和清理权限，直到发布或标记删除都不共享、不重开临时路径。
-        using var handle = CreateFileW(temporary, GenericWrite | DeleteAccess, FileShare.None,
+        using var handle = CreateFileW(Win32Path.ForNativeFile(temporary), GenericWrite | DeleteAccess, FileShare.None,
             0, FileMode.CreateNew, FileOptions.Asynchronous, 0);
         if (handle.IsInvalid)
             throw new IOException("无法创建报告临时文件。", new Win32Exception(Marshal.GetLastPInvokeError()));
@@ -207,7 +207,7 @@ internal static class NewReport
             await Task.Run(() => stream.Flush(flushToDisk: true), token);
 
             if (!stillCurrent()) return false;
-            var rename = RenameInformation(path);
+            var rename = RenameInformation(Win32Path.ForNativeFile(path));
             token.ThrowIfCancellationRequested();
             if (!SetFileInformationByHandle(handle, FileInfoClass.FileRenameInfo, rename, rename.Length))
             {

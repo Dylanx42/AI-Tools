@@ -4,6 +4,20 @@ using Microsoft.Win32.SafeHandles;
 
 namespace WinNetworkWorkbench.Core.Services;
 
+public static class Win32Path
+{
+    // 原生创建与重命名均需显式传入长路径前缀。
+    public static string ForNativeFile(string path)
+    {
+        var full = Path.GetFullPath(path);
+        if (full.Length < 260 || full.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || full.StartsWith(@"\\.\", StringComparison.Ordinal))
+            return full;
+        return full.StartsWith(@"\\", StringComparison.Ordinal)
+            ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+    }
+}
+
 internal static class LocalFileSave
 {
     internal static void RejectLink(string path)
@@ -18,7 +32,8 @@ internal static class LocalFileSave
         catch (FileNotFoundException) { return false; }
     }
 
-    internal static void Save(string path, byte[]? original, byte[] next, string label, Action? beforeCommit)
+    internal static void Save(string path, byte[]? original, byte[] next, string label, Action? beforeCommit,
+        Action? afterStageCheck = null)
     {
         var directory = Path.GetDirectoryName(path)!;
         RejectLink(directory);
@@ -36,24 +51,40 @@ internal static class LocalFileSave
                 stream.Write(next);
                 stream.Flush(flushToDisk: true);
                 previous = CheckOriginal(path, original, label);
-                // 实例级测试回调：旧文件已比对并关闭，尚未提交。
-                beforeCommit?.Invoke();
             }
 
+            // 测试回调：旧文件已比对，旧文件和暂存文件均已关闭。
+            beforeCommit?.Invoke();
+            var expectedId = pending.Value;
+            try
+            {
+                RejectLink(directory);
+                RejectLink(tmp);
+                using var staged = File.Open(tmp, FileMode.Open, FileAccess.Read, FileShare.None);
+                if (Identify(staged.SafeFileHandle) != expectedId || !Matches(staged, next))
+                    throw new IOException("暂存文件的身份或内容已变化。");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+            {
+                pending = null; // 无法确认归属，保留现场。
+                throw new InvalidOperationException(
+                    $"{label}保存冲突，无法确认暂存文件 {Path.GetFileName(tmp)}，未提交。请核对后重新加载。", ex);
+            }
+
+            // 按路径提交仍有竞态。测试可在关句柄后模拟调包，两种提交都必须复核落盘结果。
+            afterStageCheck?.Invoke();
             RejectLink(directory);
             RejectLink(tmp);
+            string? backup = null;
             if (original is null)
-            {
                 File.Move(tmp, path); // 首次创建不覆盖抢先落盘的文件。
-                pending = null;
-                return;
+            else
+            {
+                RejectLink(path);
+                backup = $"{path}.{Guid.NewGuid():N}.bak";
+                if (ExistsWithoutLink(backup)) throw new IOException("备份文件名已被占用。");
+                File.Replace(tmp, path, backup);
             }
-
-            RejectLink(path);
-            var backup = $"{path}.{Guid.NewGuid():N}.bak";
-            if (ExistsWithoutLink(backup)) throw new IOException("备份文件名已被占用。");
-            File.Replace(tmp, path, backup);
-            var installed = pending.Value;
             pending = null;
 
             // .lock 不能约束外部编辑器。核对实际换入、换出的两份文件，不回滚覆盖后续写入。
@@ -61,20 +92,22 @@ internal static class LocalFileSave
             {
                 RejectLink(path);
                 using var current = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (Identify(current.SafeFileHandle) != installed || !Matches(current, next) ||
-                    !TryRemoveVerified(backup, previous, original))
-                    throw new IOException("无法确认替换后的文件或原件。");
+                if (Identify(current.SafeFileHandle) != expectedId || !Matches(current, next) ||
+                    (backup is not null && !TryRemoveVerified(backup, previous, original!)))
+                    throw new IOException("无法确认提交后的文件或原件。");
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
-                throw new InvalidOperationException(
-                    $"{label}保存冲突，请核对 {Path.GetFileName(path)} 和同目录备份 " +
-                    $"{Path.GetFileName(backup)} 后重新加载。", ex);
+                var files = Path.GetFileName(path);
+                if (backup is not null) files += $" 和同目录备份 {Path.GetFileName(backup)}";
+                throw new InvalidOperationException($"{label}保存冲突，请核对 {files} 后重新加载。", ex);
             }
         }
-        finally
+        catch (Exception ex) when (pending is { } id)
         {
-            if (pending is { } id) TryRemoveVerified(tmp, id, next);
+            if (!TryRemoveVerified(tmp, id, next))
+                throw new IOException($"{label}保存失败，无法核实或清理暂存文件 {Path.GetFileName(tmp)}。{ex.Message}", ex);
+            throw;
         }
     }
 
@@ -124,13 +157,7 @@ internal static class LocalFileSave
             // 独占打开且不跟随重解析点。核验与标记删除共用同一句柄，避免先关闭再按路径误删。
             const uint readAndDelete = 0x80000000 | 0x00010000;
             const uint openExisting = 3, openReparsePoint = 0x00200000;
-            // 原生 CreateFileW 不会像 .NET File 一样自动给长路径加扩展前缀。
-            // 完整构建目录加上目标组的临时名或备份名可能刚好达到 MAX_PATH。
-            var nativePath = Path.GetFullPath(path);
-            if (nativePath.Length >= 260 && !nativePath.StartsWith(@"\\?\", StringComparison.Ordinal)
-                && !nativePath.StartsWith(@"\\.\", StringComparison.Ordinal))
-                nativePath = nativePath.StartsWith(@"\\", StringComparison.Ordinal)
-                    ? @"\\?\UNC\" + nativePath[2..] : @"\\?\" + nativePath;
+            var nativePath = Win32Path.ForNativeFile(path);
             using var handle = CreateFileW(nativePath, readAndDelete, 0, IntPtr.Zero, openExisting, openReparsePoint, IntPtr.Zero);
             if (handle.IsInvalid || Identify(handle) != id) return false;
             using var stream = new FileStream(handle, FileAccess.Read);

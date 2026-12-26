@@ -89,6 +89,126 @@ public sealed class ConfigRedTests
         Assert.Empty(Directory.EnumerateFiles(folder.Root, "*.tmp"));
     }
 
+    private static void SwapStagedFile(string temporary, byte[] external)
+    {
+        // 先创建独立文件，确保两个文件曾同时存在，避免复用文件标识。
+        var incoming = Path.ChangeExtension(temporary, "incoming");
+        using (var file = File.Open(incoming, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            file.Write(external);
+        File.Move(incoming, temporary, overwrite: true);
+    }
+
+    [Theory]
+    [InlineData(false, true, false)]
+    [InlineData(true, true, false)]
+    [InlineData(false, true, true)]
+    [InlineData(true, true, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    public void ChangedStagingFileIsPreservedWithoutPublishingDraft(bool existing, bool swap, bool identical)
+    {
+        if (identical && !OperatingSystem.IsWindows()) return;
+        using var folder = new TestSettingsDirectory();
+        var store = new SettingsStore(folder.Root);
+        if (existing) store.SetAlias("a", "原件");
+        var original = existing ? File.ReadAllBytes(folder.FilePath) : null;
+        string temporary = "";
+        byte[] external = [];
+        store.BeforeCommit = () =>
+        {
+            temporary = Assert.Single(Directory.GetFiles(folder.Root, "settings.json.*.tmp"));
+            external = File.ReadAllBytes(temporary);
+            if (!identical) external[0] ^= 1;
+            if (swap) SwapStagedFile(temporary, external);
+            else File.WriteAllBytes(temporary, external);
+        };
+
+        var error = Assert.Throws<InvalidOperationException>(() => store.SetAlias("a", "草稿"));
+        Assert.Contains("冲突", error.Message);
+        Assert.Contains(Path.GetFileName(temporary), error.Message);
+        Assert.Equal(external, File.ReadAllBytes(temporary));
+        Assert.Equal(existing ? "原件" : null, store.GetAlias("a"));
+        if (original is null) Assert.False(Path.Exists(folder.FilePath));
+        else Assert.Equal(original, File.ReadAllBytes(folder.FilePath));
+        Assert.Empty(Directory.GetFiles(folder.Root, "*.bak"));
+        File.Delete(temporary);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void LastMomentStagingChangeCannotReportSuccess(bool existing, bool identical)
+    {
+        if (identical && !OperatingSystem.IsWindows()) return;
+        using var folder = new TestSettingsDirectory();
+        byte[]? original = existing ? [1, 2] : null;
+        if (original is not null) File.WriteAllBytes(folder.FilePath, original);
+        byte[] next = [3, 4];
+        byte[] external = identical ? next : [5, 6];
+        void ChangeAfterCheck()
+        {
+            var temporary = Assert.Single(Directory.GetFiles(folder.Root, "settings.json.*.tmp"));
+            if (identical) SwapStagedFile(temporary, external);
+            else File.WriteAllBytes(temporary, external);
+        }
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            LocalFileSave.Save(folder.FilePath, original, next, "设置", beforeCommit: null, afterStageCheck: ChangeAfterCheck));
+        Assert.Contains("冲突", error.Message);
+        Assert.Contains("settings.json", error.Message);
+        Assert.Equal(external, File.ReadAllBytes(folder.FilePath));
+        if (original is null)
+        {
+            Assert.DoesNotContain("备份", error.Message);
+            Assert.Empty(Directory.GetFiles(folder.Root, "*.bak"));
+            return;
+        }
+        var backup = Assert.Single(Directory.GetFiles(folder.Root, "settings.json.*.bak"));
+        Assert.Contains(Path.GetFileName(backup), error.Message);
+        Assert.Equal(original, File.ReadAllBytes(backup));
+        File.Delete(backup);
+    }
+
+    [Fact]
+    public void FailedMoveReportsAndPreservesUnverifiedTemporaryFile()
+    {
+        using var folder = new TestSettingsDirectory();
+        byte[] next = [1, 2];
+        byte[] external = OperatingSystem.IsWindows() ? next : [3, 4];
+        byte[] winner = [5, 6];
+        void Compete()
+        {
+            SwapStagedFile(Assert.Single(Directory.GetFiles(folder.Root, "settings.json.*.tmp")), external);
+            File.WriteAllBytes(folder.FilePath, winner);
+        }
+
+        var error = Assert.Throws<IOException>(() =>
+            LocalFileSave.Save(folder.FilePath, null, next, "设置", beforeCommit: null, afterStageCheck: Compete));
+        var temporary = Assert.Single(Directory.GetFiles(folder.Root, "settings.json.*.tmp"));
+        Assert.Contains(Path.GetFileName(temporary), error.Message);
+        Assert.IsAssignableFrom<IOException>(error.InnerException);
+        Assert.Equal(external, File.ReadAllBytes(temporary));
+        Assert.Equal(winner, File.ReadAllBytes(folder.FilePath));
+        File.Delete(temporary);
+    }
+
+    [Fact]
+    public void VerifiedCreationAndReplacementPublishReloadableSettings()
+    {
+        using var folder = new TestSettingsDirectory();
+        var store = new SettingsStore(folder.Root);
+        foreach (var alias in new[] { "初次", "更新" })
+        {
+            store.SetAlias("a", alias);
+            Assert.Equal(alias, store.GetAlias("a"));
+            Assert.Equal(alias, new SettingsStore(folder.Root).GetAlias("a"));
+            Assert.Empty(Directory.GetFiles(folder.Root, "*.tmp"));
+            Assert.Empty(Directory.GetFiles(folder.Root, "*.bak"));
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

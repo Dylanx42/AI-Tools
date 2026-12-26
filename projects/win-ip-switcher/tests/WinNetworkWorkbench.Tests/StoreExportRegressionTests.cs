@@ -23,6 +23,63 @@ internal sealed class TestSettingsDirectory : IDisposable
     }
 }
 
+internal sealed class TestReportDirectory : IDisposable
+{
+    private readonly DirectoryInfo _privateRoot;
+    private DirectoryInfo? _child;
+
+    public TestReportDirectory()
+    {
+        var temp = Path.GetTempPath();
+        if (!Path.IsPathFullyQualified(temp) || temp[1] != ':' ||
+            new DriveInfo(temp[..3]).DriveType != DriveType.Fixed)
+            throw new IOException("报告测试仅使用本机固定磁盘上的临时目录。");
+        RejectLinks(new DirectoryInfo(temp));
+        // 由系统独占创建随机子目录，保留完整随机名，只在其下补齐长度。
+        _privateRoot = Directory.CreateTempSubdirectory("wn-");
+    }
+
+    public string CreateRoot(int? length)
+    {
+        RejectLinks(_privateRoot);
+        if (length is null) return _privateRoot.FullName;
+        int padding = length.Value - _privateRoot.FullName.Length - 1;
+        Assert.True(padding is >= 1 and <= 255, "本机临时目录长度不适合构造指定的报告路径。");
+        var path = Path.Combine(_privateRoot.FullName, new string('x', padding));
+        Assert.False(Path.Exists(path));
+        _child = Directory.CreateDirectory(path);
+        RejectLinks(_child);
+        return _child.FullName;
+    }
+
+    private static void RejectLinks(DirectoryInfo directory)
+    {
+        if (directory.Parent is { } parent) RejectLinks(parent);
+        if ((File.GetAttributes(directory.FullName) & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("报告测试目录不能经过重解析点。");
+    }
+
+    public void AssertOnlyReport(string path, byte[] expected)
+    {
+        var root = _child ?? _privateRoot;
+        RejectLinks(root);
+        Assert.Equal(path, Assert.Single(Directory.EnumerateFileSystemEntries(root.FullName)));
+        Assert.False(File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint));
+        Assert.Equal(expected, File.ReadAllBytes(path));
+    }
+
+    public void Dispose()
+    {
+        var root = _child ?? _privateRoot;
+        RejectLinks(root);
+        // 断言失败时保留未核验的现场，避免删除非空目录掩盖原始异常。
+        if (root.EnumerateFileSystemInfos().Any()) return;
+        _child?.Delete();
+        if (_child is null || !_privateRoot.EnumerateFileSystemInfos().Any())
+            _privateRoot.Delete();
+    }
+}
+
 // 当前目录属于整个进程，只让这一项在其余测试集合都停止后独占执行。
 [CollectionDefinition(nameof(WorkingDirectoryTests), DisableParallelization = true)]
 public sealed class WorkingDirectoryCollection { }

@@ -1,5 +1,6 @@
 using System.Text;
 using WinNetworkWorkbench.Core.Models;
+using WinNetworkWorkbench.Core.Services;
 using WinNetworkWorkbench.Core.Validation;
 using WinNetworkWorkbench.Desktop;
 using Xunit;
@@ -254,13 +255,79 @@ public sealed class UiBoundaryTests
         Assert.Empty(Directory.EnumerateFileSystemEntries(folder.Root));
     }
 
-    [Fact]
-    public async Task FreshReportIsPublishedOnceWithoutTemporaryFiles()
+    [Theory]
+    [InlineData(@"C:\reports\", 24, @"C:\reports\")]
+    [InlineData(@"C:\reports\", 259, @"C:\reports\")]
+    [InlineData(@"C:\reports\", 260, @"\\?\C:\reports\")]
+    [InlineData(@"\\host.invalid\share\", 261, @"\\?\UNC\host.invalid\share\")]
+    public void NativePathPrefixIsAppliedOnlyOnce(string root, int length, string expectedRoot)
     {
-        using var folder = new TestSettingsDirectory();
+        // 仅比较字符串，绝不打开或枚举 UNC 路径。
+        var name = new string('a', length - root.Length - 4) + ".txt";
+        var expected = expectedRoot + name;
+        Assert.Equal(expected, Win32Path.ForNativeFile(root + name));
+        Assert.Equal(expected, Win32Path.ForNativeFile(expected));
+    }
+
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData(243, 257, 260)]
+    [InlineData(246, 260, 263)]
+    [InlineData(247, 261, 264)]
+    [InlineData(260, 274, 277)]
+    public async Task ReportCanCancelThenPublishWithoutOverwrite(
+        int? directoryLength, int? targetLength, int? temporaryLength)
+    {
+        using var folder = new TestReportDirectory();
+        var root = folder.CreateRoot(directoryLength);
+        var path = NewReport.Destination(root, "settings", "json");
+        Assert.Equal(Path.Combine(root, "settings.json"), path);
+        using var cancellation = new CancellationTokenSource();
         const string report = "合成报告";
-        Assert.True(await NewReport.WriteAsync(folder.FilePath, report, false, () => true, CancellationToken.None));
-        Assert.Equal(Encoding.UTF8.GetBytes(report), File.ReadAllBytes(folder.FilePath));
-        Assert.Equal(folder.FilePath, Assert.Single(Directory.EnumerateFileSystemEntries(folder.Root)));
+
+        static void CheckLength(int? expected, string value)
+        {
+            if (expected is int length) Assert.Equal(length, value.Length);
+            else Assert.InRange(value.Length, 1, 259);
+        }
+        CheckLength(directoryLength, root);
+        CheckLength(targetLength, path);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            NewReport.WriteAsync(path, report, false, () =>
+            {
+                var temporary = Assert.Single(Directory.EnumerateFiles(root, "*.tmp"));
+                CheckLength(temporaryLength, temporary);
+                cancellation.Cancel();
+                return true;
+            }, cancellation.Token));
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+
+        // 在初次检查之后、按句柄改名之前，由另一个写入者抢先创建目标。
+        byte[] winner = Encoding.UTF8.GetBytes("抢先创建的合成原件");
+        bool raced = false;
+        var late = await Assert.ThrowsAsync<IOException>(() =>
+            NewReport.WriteAsync(path, "不要覆盖", false, () =>
+            {
+                using var first = File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                first.Write(winner);
+                raced = true;
+                return true;
+            }, CancellationToken.None));
+        Assert.True(raced);
+        Assert.Contains("换名", late.Message);
+        folder.AssertOnlyReport(path, winner);
+        File.Delete(path);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root));
+
+        Assert.True(await NewReport.WriteAsync(path, report, false, () => true, CancellationToken.None));
+        var original = Encoding.UTF8.GetBytes(report);
+        folder.AssertOnlyReport(path, original);
+        var error = await Assert.ThrowsAsync<IOException>(() =>
+            NewReport.WriteAsync(path, "禁止覆盖", false,
+                () => throw new InvalidOperationException("已有同名报告不应进入发布阶段。"), CancellationToken.None));
+        Assert.Contains("换名", error.Message);
+        folder.AssertOnlyReport(path, original);
+        File.Delete(path);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(root));
     }
 }
