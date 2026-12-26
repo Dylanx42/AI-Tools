@@ -679,6 +679,8 @@ private func testReportExporter() throws {
     let exactDecoded = try ReportExporter.fromJSON(try ReportExporter.toJSON(exactPayload))
     checkV2(exactDecoded == exactPayload, "exact Codable equality round-trip")
 
+    try ReportOfflineTests.run()
+
     // RFC 4180 CSV escaping checks
     checkV2(ReportExporter.escapeCSVField("plain") == "plain", "CSV plain field")
     checkV2(ReportExporter.escapeCSVField("a,b") == "\"a,b\"", "CSV comma escaping")

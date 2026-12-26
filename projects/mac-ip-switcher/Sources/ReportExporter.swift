@@ -38,6 +38,15 @@ struct DiagnosticReportPayload: Codable, Equatable, Sendable {
 enum ReportExporter {
     static let fixedDisclaimer = "工具输出仅为证据拼图，未验证边界说明：ICMP 无响应不等同主机断电，单跳丢包不等同端到端故障，端口状态需结合 ACL/防火墙、服务监听与回程路由综合核实。"
 
+    // 累计值可能超过 Int32。整数保留原宽度，只对百分比做小数格式化。
+    static func transmissionSummary(sent: Int, received: Int, loss: Double) -> String {
+        "共发送 \(sent) 次，收到 \(received) 次应答，综合丢包率 \(formatDouble(loss, decimals: 1))%。"
+    }
+
+    static func responseSummary(sent: Int, received: Int, loss: Double) -> String {
+        "\(received)/\(sent) 次应答 · 丢包 \(formatDouble(loss, decimals: 1))%"
+    }
+
     // MARK: - Payload Factories
 
     @MainActor
@@ -92,7 +101,7 @@ enum ReportExporter {
         }
         if sent > 0 {
             let loss = Double(sent - received) * 100.0 / Double(sent)
-            conclusions.append(String(format: "共发送 %d 次，收到 %d 次应答，综合丢包率 %.1f%%。", sent, received, loss))
+            conclusions.append(transmissionSummary(sent: sent, received: received, loss: loss))
         } else {
             conclusions.append("当前筛选结果暂无探测样本。")
         }
@@ -272,7 +281,7 @@ enum ReportExporter {
         let target = snap.resolvedIP ?? snap.pingSummary?.targetIP ?? snap.targetInput
         if let ping = snap.pingSummary {
             let status = ping.sampledLossPercent.map {
-                String(format: "%d/%d 次应答 · 丢包 %.1f%%", ping.received, ping.sent, $0)
+                responseSummary(sent: ping.sent, received: ping.received, loss: $0)
             } ?? "无有效样本"
             rows.append(DiagnosticReportRow(cells: [
                 "阶段": "1. 目标 ICMP",
@@ -299,7 +308,7 @@ enum ReportExporter {
         }
         for hop in snap.mtrHops {
             let loss = hop.sampledLossPercent
-            let status = loss.map { String(format: "%d/%d 次应答 · 丢包 %.1f%%", hop.stats.received, hop.stats.sent, $0) }
+            let status = loss.map { responseSummary(sent: hop.stats.sent, received: hop.stats.received, loss: $0) }
                 ?? (hop.ip == nil ? "跳点地址未知 · 未逐跳采样" : "无有效样本")
             rows.append(DiagnosticReportRow(cells: [
                 "阶段": "2. 路径第 \(hop.hop) 跳",
@@ -452,11 +461,34 @@ enum ReportExporter {
     }
 
     private static func escapeMarkdownCell(_ value: String) -> String {
-        value
-            .replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
-            .replacingOccurrences(of: "|", with: "\\|")
+        // GFM 先按竖线分列，再解析行内标记。原文反斜杠用实体，避免参与分列转义。
+        var result = ""
+        for scalar in value.replacingOccurrences(of: "\r\n", with: " ").unicodeScalars {
+            switch scalar {
+            case "\r", "\n": result += " "
+            case "|": result += "\\|"
+            case "\\": result += "&#92;"
+            case "&": result += "&amp;"
+            case "<": result += "&lt;"
+            case ">": result += "&gt;"
+            case "*", "_", "~", "`", "[", "]":
+                result += "\\"
+                result.unicodeScalars.append(scalar)
+            case "." where result.suffix(3).lowercased() == "www":
+                result += "\\."
+            default:
+                result.unicodeScalars.append(scalar)
+            }
+        }
+        // 只打断网址的自动链接语法，保留 IP、端口和小数的写法。
+        result = result.replacingOccurrences(of: "://", with: "\\://")
+        guard result.contains("@") else { return result }
+        // 邮箱可能在实体解码后才被识别。用空注释隔开文本节点，不向可见地址插入字符。
+        return result.replacingOccurrences(
+            of: #"(?<=[a-zA-Z0-9._+-])@(?=[a-zA-Z0-9_\\-]+\.)"#,
+            with: "@<!---->",
+            options: .regularExpression
+        )
     }
 
     private static func formatOptional(_ value: Double?, decimals: Int = 2) -> String {

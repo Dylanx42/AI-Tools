@@ -223,6 +223,11 @@ struct MTRDiagnosis: Equatable, Codable, Sendable {
 }
 
 enum MTRDiagnostics {
+    private static func replySummary(_ stats: RollingPingStats, loss: Double) -> String {
+        let percent = String(format: "%.1f%%", loss)
+        return "收到 \(stats.received)/\(stats.sent) 次应答，丢包 \(percent)"
+    }
+
     static func analyze(
         hops: [MTRHopItem], endpoint: (ip: String, stats: RollingPingStats)? = nil, traceIssues: [String] = []
     ) -> MTRDiagnosis {
@@ -231,7 +236,7 @@ enum MTRDiagnostics {
             let stats = endpoint.stats
             var summary = "暂无有效样本"
             if stats.sent > 0 {
-                summary = String(format: "收到 %d/%d 次应答，丢包 %.1f%%", stats.received, stats.sent, stats.lossPercent)
+                summary = replySummary(stats, loss: stats.lossPercent)
                 if let avg = stats.avgMs {
                     summary += String(format: "，平均 %.1f ms", avg)
                 }
@@ -293,7 +298,7 @@ enum MTRDiagnostics {
 
         let path = hops.filter { $0.hop <= target.hop }.sorted { $0.hop < $1.hop }
         let sampledHops = Set(path.filter { $0.sampledLossPercent != nil }.map(\.hop)).count
-        let targetSummary = String(format: "对目标的 ICMP 探测收到 %d/%d 次应答，丢包 %.1f%%", target.stats.received, target.stats.sent, targetLoss)
+        let targetSummary = "对目标的 ICMP 探测" + replySummary(target.stats, loss: targetLoss)
         if sampledHops < target.hop {
             return MTRDiagnosis(
                 severity: .partialBlind,
@@ -348,10 +353,7 @@ enum MTRDiagnostics {
 
             if lossyHops.contains(where: { $0.stats.lossPercent >= 10.0 }) {
                 let observations = lossyHops.map { hop in
-                    String(
-                        format: "第 %d 跳收到 %d/%d 次应答，丢包 %.1f%%",
-                        hop.hop, hop.stats.received, hop.stats.sent, hop.stats.lossPercent
-                    )
+                    "第 \(hop.hop) 跳" + replySummary(hop.stats, loss: hop.stats.lossPercent)
                 }
                 return MTRDiagnosis(
                     severity: .rateLimitedIntermediate,
