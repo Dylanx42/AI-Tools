@@ -6,12 +6,12 @@
 
 ## 下载预览版
 
-从 [0.1.0-preview.1 发布页](https://github.com/Dylanx42/AI-Tools/releases/tag/win-ip-switcher-v0.1.0-preview.1) 下载 Windows x64 的 ZIP 和校验文件 `WinNetworkWorkbench-0.1.0-preview.1-win-x64.zip.sha256`。这个预览包已包含运行组件，无需安装 .NET SDK。应用未签名，请遵守本机运行策略。
+从 [0.1.0-preview.2 发布页](https://github.com/Dylanx42/AI-Tools/releases/tag/win-ip-switcher-v0.1.0-preview.2) 下载 Windows x64 的 ZIP 和校验文件 `WinNetworkWorkbench-0.1.0-preview.2-win-x64.zip.sha256`。这个预览包已包含运行组件，无需安装 .NET SDK。应用未签名，请遵守本机运行策略。
 
 在下载目录打开 PowerShell，将下面命令输出的完整 64 位十六进制哈希值与校验文件开头的 SHA-256 对照，忽略大小写。如果不同，请勿运行。
 
 ```powershell
-(Get-FileHash .\WinNetworkWorkbench-0.1.0-preview.1-win-x64.zip -Algorithm SHA256).Hash
+(Get-FileHash .\WinNetworkWorkbench-0.1.0-preview.2-win-x64.zip -Algorithm SHA256).Hash
 ```
 
 校验通过后，完整解压到新目录。在解压出的 `WinUI-x64` 目录打开 PowerShell，运行以下命令进入合成演示。**直接双击 EXE 会进入普通模式。**
@@ -19,6 +19,8 @@
 ```powershell
 .\WinNetworkWorkbench.WinUI.exe --smoke-test --smoke-page=network
 ```
+
+打开“设置”，页面下方应显示 `0.1.0-preview.2`。首个预览包在此处误显示了旧版本号，已在本版修正。
 
 ## 从源码试用
 
