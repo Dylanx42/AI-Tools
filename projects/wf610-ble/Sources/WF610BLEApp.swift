@@ -1,3 +1,6 @@
+#if WF610_SCRIPT_OUTPUT_TESTS
+import Foundation
+#else
 import Cocoa
 
 func projectRoot() -> String {
@@ -37,6 +40,7 @@ func appendLog(_ text: String) {
         }
     }
 }
+#endif
 
 func runShell(_ args: [String]) -> (Int32, String) {
     let task = Process()
@@ -47,15 +51,27 @@ func runShell(_ args: [String]) -> (Int32, String) {
     task.standardError = pipe
     do {
         try task.run()
-        task.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let text = String(data: data, encoding: .utf8) ?? ""
+        task.waitUntilExit()
+        let text = String(decoding: data, as: UTF8.self)
         return (task.terminationStatus, text)
     } catch {
         return (1, String(describing: error))
     }
 }
 
+func scriptSummary(_ output: String) -> String {
+    let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return "完成" }
+    let start = trimmed.lastIndex(where: \.isNewline).map { trimmed.index(after: $0) }
+        ?? trimmed.startIndex
+    // 只限制系统通知，菜单日志仍收到完整解码输出。保留末尾的状态信息。
+    let line = trimmed[start...]
+    let tail = line.suffix(180)
+    return tail.startIndex == line.startIndex ? String(tail) : "…" + String(tail.dropFirst())
+}
+
+#if !WF610_SCRIPT_OUTPUT_TESTS
 func bridgeRunning() -> Bool {
     let (code, out) = runShell(["pgrep", "-f", bridgePath])
     return code == 0 && !out.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -192,13 +208,19 @@ class AppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.global(qos: .userInitiated).async {
             let (code, out) = runShell(["/bin/zsh", path])
             appendLog("script \(path) exit=\(code)\n\(out)")
+            let message: String
+            if code == 0 {
+                message = scriptSummary(out)
+            } else {
+                let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
+                message = trimmed.isEmpty ? "exit \(code)" : String(trimmed.suffix(800))
+            }
             DispatchQueue.main.async {
                 self.busy = false
-                let trimmed = out.trimmingCharacters(in: .whitespacesAndNewlines)
                 if code == 0 {
-                    self.notify(trimmed.split(separator: "\n").last.map(String.init) ?? "完成")
+                    self.notify(message)
                 } else {
-                    self.alert("操作失败", trimmed.isEmpty ? "exit \(code)" : trimmed)
+                    self.alert("操作失败", message)
                 }
                 self.refresh()
             }
@@ -232,3 +254,4 @@ enum AppMain {
         app.run()
     }
 }
+#endif
