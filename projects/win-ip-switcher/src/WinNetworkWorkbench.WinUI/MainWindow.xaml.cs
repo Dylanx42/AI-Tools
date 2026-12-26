@@ -40,6 +40,7 @@ public sealed partial class MainWindow : Window
         _smokePage = smokePage;
         _queue = DispatcherQueue;
         InitializeComponent();
+        VersionLabel.Text = $"网络工作台  ·  {DisplayVersion.Current}　　WinUI 3 / .NET 10";
         InitializeNavigation();
         Title = Smoke ? DesktopTray.SmokeTitle : DesktopTray.Title;
         var icon = Path.Combine(AppContext.BaseDirectory, "Workbench.ico");

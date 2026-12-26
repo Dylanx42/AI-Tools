@@ -213,7 +213,7 @@
                             <TextBlock Text="Ctrl + Shift + I　查看速览　　 Ctrl + Q　退出工作台" TextWrapping="Wrap"/>
                         </StackPanel>
                     </Border>
-                    <TextBlock Text="网络工作台  ·  2.5.0-winui.1　　WinUI 3 / .NET 10" Style="{StaticResource SmallLabel}"/>
+                    <TextBlock x:Name="VersionLabel" TextWrapping="Wrap" Style="{StaticResource SmallLabel}"/>
                     <TextBlock x:Name="SettingsNote" Text="此版本仅在本地保存预设和外观选择。关闭窗口即退出，收起到托盘可保留监控。" Style="{StaticResource SmallLabel}"/>
                 </StackPanel>
                 </Grid>
